@@ -1,0 +1,19 @@
+PCAngsd v1.35
+Time: 27/06/2025 15:23:02
+Directory: /mnt/c/Users/hemst/Documents/GitHub/GRASS/scripts/second_run
+Options:
+	--beagle /home/hemstrow/GITHUB/GRASS/results/GRSP/WGSassign/breeders_check_all_SNPs_inds.beagle.gz
+	--n_eig 2
+	--threads 4
+	--out ../../results/pcangsd/second_run/pcangsd_likes_k3
+	--admix
+
+Loaded 659676 sites and 156 individuals.
+Number of sites after MAF filtering (0.05): 650663
+
+PCAngsd converged in 42 iterations using 2 eigenvectors.
+Saved covariance matrix as ../../results/pcangsd/second_run/pcangsd_likes_k3.cov
+Saved admixture proportions as ../../results/pcangsd/second_run/pcangsd_likes_k3.admix.3.Q
+Saved ancestral allele frequencies proportions as ../../results/pcangsd/second_run/pcangsd_likes_k3.admix.3.P
+
+Total elapsed time: 1m23s

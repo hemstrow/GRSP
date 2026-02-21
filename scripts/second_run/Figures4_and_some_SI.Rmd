@@ -1,0 +1,1863 @@
+---
+title: "Figure3-4"
+output: html_document
+date: "2025-06-15"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(gradientForest); library(snpR); library(ggplot2); library(sf); library(vegan); library(rtracklayer)
+source("../genoscape_func.R");
+library(cowplot)
+color_tab <- data.frame(state = c("AB", "AZ", "CO", "KS", "MN", "MT", "ND", "SD", "FL", "MD", "GA"),
+                        color = c(khroma::color("batlow")(11)))
+GRSP_colors <- c("#edcc47", "#a5b580", "#a18e6c", "#d3d3ca", "#4d3b32")
+base_colors <- khroma::color("highcontrast")(3)
+base_colors <- c("#007d88", base_colors[2:3])
+```
+
+# Calculate diversity statistics.
+Only needs to be run once. The ROH step is slow, so best run on a cluster in parallel.
+```{r, eval=FALSE}
+#===========spatial statistics per sg================
+d <- readRDS("../../data/second_run/pass-maf-0_maf0.05_concat_minGP0.95_lmiss_0.9.recode_hfhet0.55_all_snpR.RDS")
+background <- rnaturalearth::ne_states(country = c("United States of America", "Canada", "Mexico"), returnclass = 'sf')
+sgs <- group_points(x = sample.meta(d), crs = st_crs(background))
+sample.meta(d)$sg <- sgs$full$group
+large_only <- d[sg = sgs$simplified$group[which(sgs$simplified$n >= 5)]]
+#rm(d);gc();gc()
+large_only <- calc_he(large_only, "sg")
+large_only <- calc_ho(large_only, "sg")
+large_only <- calc_seg_sites(large_only, "sg")
+large_only <- calc_private(large_only, "sg")
+large_only <- calc_fis(large_only, "sg")
+large_only <- calc_roh(large_only, "CHROM.sg")
+
+saveRDS(large_only, "../../data/second_run/pass-maf-0_maf0.05_concat_minGP0.95_lmiss_0.9.recode_hfhet0.55_all_sg_stats_w_roh.RDS")
+```
+
+Pull results
+```{r}
+background <- rnaturalearth::ne_states(country = c("United States of America", "Canada", "Mexico"), returnclass = 'sf')
+d <- readRDS("../../data/second_run/pass-maf-0_maf0.05_concat_minGP0.95_lmiss_0.9.recode_hfhet0.55_all_snpR.RDS")
+sgs <- group_points(x = sample.meta(d), crs = st_crs(background))
+large_only <- readRDS("../../data/second_run/pass-maf-0_maf0.05_concat_minGP0.95_lmiss_0.9.recode_hfhet0.55_all_sg_stats_w_roh.RDS")
+
+stats <- get.snpR.stats(large_only, "sg", stats = c("he", "ho", "seg_sites", "private", "fis"))
+stats <- stats$weighted.means
+stats <- merge(stats, as.data.frame(sgs$simplified), by.x = "subfacet", by.y = "group")
+rohsg <- get.snpR.stats(large_only, "CHROM.sg", "roh")$weighted.means
+stats <- merge(stats, rohsg[,-c(3:4)])
+
+```
+
+Tajima's D is run on a different dataset (MAC = 2). This is again very slow and run on the cluster separately for each CHR. Results are pulled in here:
+
+```{r}
+TsD_files <- list.files("../../results/GRSP/tsd/", "tsd\\.txt$", full.names = TRUE)
+TsD_res <- lapply(TsD_files,function(x){
+  tres <- fread(x)
+  cols <- c("subfacet", "D", "ws.theta", "ts.theta", "n_snps")
+  tres <- tres[subfacet != "unknown",..cols]
+  return(tres)
+})
+TsD_res <- rbindlist(TsD_res)
+TsD_res <- TsD_res[,list(D = weighted.mean(D, n_snps, na.rm = TRUE),
+                         ws.theta = weighted.mean(ws.theta, n_snps, na.rm = TRUE),
+                         ts.theta = weighted.mean(ts.theta, n_snps, na.rm = TRUE)),
+                   by = subfacet]
+
+# TsD_res[,subfacet := as.numeric(gsub("_.+", "", subfacet))]
+
+# metadata
+TsD_meta <- fread("../../data/metadata/second_round_meta.txt")
+TsD_meta[,sample := gsub("_orig", "", sample)]
+TsD_meta <- TsD_meta[-which(duplicated(sample)),]
+TsD_res[,sg := subfacet]
+
+TsD_meta_centers <- lapply(unique(TsD_meta$sg), function(x){
+  td <- as.matrix(TsD_meta[sg == x,c("Long", "Lat")])
+  
+  if(nrow(td) < 5){
+    return(NULL)
+  }
+  
+  centers <- as.data.table(geosphere::geomean(td))
+  colnames(centers)[which(colnames(centers) == "x")] <- "Long"
+  colnames(centers)[which(colnames(centers) == "y")] <- "Lat"
+
+  
+  return(cbind(sg = x, centers))
+})
+TsD_meta_centers <- rbindlist(TsD_meta_centers, use.names = FALSE)
+
+TsD_res <- merge(TsD_res, TsD_meta_centers, by = "sg")
+
+# ntab <- table(TsD_meta[TsD_meta$sg %in% TsD_res$sg,]$sg)
+# TsD_res$n <- as.numeric(ntab[match(names(ntab), TsD_res$sg)])
+
+```
+
+# Prepare interpolated statistics
+First, prep the range map:
+
+```{r}
+range <- sf::st_read("../../data/graspa_range_2022/graspa_range_2022.gpkg")
+range <- range[range$season == "breeding",]
+range <- st_transform(range, st_crs(background))
+range <- sf::st_as_sf(range)
+
+# clip to continental US
+range <- sf::st_crop(range, c(xmin = -140, xmax = -70, ymin = 25, ymax = 60))
+```
+
+Next plot the diversity statistics
+```{r}
+# everything other than TsD
+coords <- sf::st_as_sf(stats, coords = c("Long", "Lat"))
+
+st_crs(coords) <- st_crs(background)
+
+map_stats <- plot_spatial_interp(as.matrix(stats[,c("weighted_mean_he",
+                                              "seg_sites", "total_pa_corrected",
+                                              "weighted_mean_ho",
+                                              "weighted_mean_fis",
+                                              "mean_fROH")]),
+                                 stat_names = c(expression(H[e]),
+                                                expression(S),
+                                                expression(N[private]),
+                                                expression(H[o]),
+                                                expression(F[IS]),
+                                                expression(F[ROH])),
+                           coords = coords,
+                           alpha_scale = 1.5,  background = background,
+                           dist_max_penalty = .75, buffer_dist = 4e5,
+                           range = range, resolution = c(900, 900), 
+                           palette = khroma::scale_fill_hawaii,
+                           add_points = TRUE,
+                           plot_limits = list(y = c(23, 60), x = c(-140, -65)))
+```
+
+Next do TsD
+```{r}
+coords_tsd <- sf::st_as_sf(TsD_res, coords = c("Long", "Lat"))
+
+st_crs(coords_tsd) <- st_crs(background)
+
+map_stats_tsd <- plot_spatial_interp(as.matrix(TsD_res[,c("D",
+                                                          "ws.theta", "ts.theta")]),
+                                     stat_names = c("Tajima's D",
+                                                    expression("Watterson's" ~ theta),
+                                                    expression("Tajima's" ~ theta)),
+                                     coords = coords_tsd,
+                                     alpha_scale = 1.5,  background = background,
+                                     dist_max_penalty = .75, buffer_dist = 4e5,
+                                     range = range, resolution = c(900, 900), 
+                                     palette = khroma::scale_fill_hawaii,
+                                     add_points = TRUE,
+                                     plot_limits = list(y = c(23, 60), x = c(-140, -65)))
+```
+
+# Models vs ebird trend
+
+First do this for most stats. Note that while we define "nearest_close" which has nearby points only, we use the "nearest" version for this version of the paper. This model should be weaker since it interpolates farther away.
+```{r}
+#================stats vs trends========================
+trnds <- sf::st_read("../../data/graspa_ebird-trends_2022/graspa_breeding_ebird-trends_2022.gpkg")
+trnds <- trnds[trnds$season == "breeding",]
+trnds <- st_transform(trnds, st_crs(background))
+trnds <- sf::st_as_sf(trnds)
+trnds <- sf::st_crop(trnds, c(xmin = -140, xmax = -70, ymin = 25, ymax = 60))
+trnds_grid <- sf::st_make_grid(trnds, n = c(100,100))
+trnds_grid <- sf::st_as_sf(trnds_grid)
+trnds_grid <- st_join(trnds_grid, st_centroid(trnds))
+trnds <- trnds_grid[-which(is.na(trnds_grid$abd)),]
+
+
+div_points <- map_stats$genoscape_scaled
+div_points <- reshape2::dcast(div_points, 
+                              formula = x + y + pointID + alpha + nna + alpha_distpen + alpha_distpen_scale ~ variable, value.var = "value")
+div_points <- as.data.table(div_points)
+div_for_unscale <- copy(div_points) # for unscaling later
+div_points[,c("weighted_mean_he", "seg_sites", 
+              "total_pa_corrected", "weighted_mean_ho", 
+              "weighted_mean_fis",
+              "mean_fROH") := lapply(.SD, scale), .SDcols = c("weighted_mean_he", "seg_sites", 
+                                                              "total_pa_corrected", "weighted_mean_ho", 
+                                                              "weighted_mean_fis", "mean_fROH")]
+div_points <- sf::st_as_sf(div_points, coords = c("x", "y"))
+st_crs(div_points) <- st_crs(coords)
+
+# limit to adjacent to points
+nearest <- sf::st_nearest_feature(sf::st_centroid(trnds), div_points)
+nearest <- cbind(sf::st_centroid(trnds), div_points[nearest,])
+nearest[,c("Long", "Lat")] <- sf::st_coordinates(sf::st_centroid(trnds))
+nearestm <- reshape2::melt(nearest, 
+                           id.vars = colnames(nearest)[-which(colnames(nearest) %in% 
+                                                                c("weighted_mean_he", "seg_sites", 
+                                                                  "total_pa_corrected", "weighted_mean_ho", 
+                                                                  "weighted_mean_fis", "mean_fROH"))])
+nearest$geometry <- NULL
+nearest$geom <- NULL
+nearest <- sf::st_as_sf(nearest, coords = c("Long", "Lat"))
+st_crs(nearest) <- st_crs(background)
+nearest <- cbind(nearest, st_coordinates(nearest))
+XY_for_unscale <- as.data.table(nearest)[,c("X", "Y")]
+nearest$X <- as.numeric(scale(nearest$X))
+nearest$Y <- as.numeric(scale(nearest$Y))
+
+# read in pixel q values and attach those, classifying which pop each is in. Anything with a max Q below .5 gets dropped as admixed (this is from the distribution of max qs)
+q <- fread("../../data/second_run/three_cluster_merged_q4_incsmall.txt")
+q <- st_as_sf(q, coords = c("x", "y"))
+st_crs(q) <- st_crs(background)
+qnearest <- st_nearest_feature(nearest, q)
+nearest <- cbind(nearest, as.data.table(q)[qnearest,1:3])
+nearest$pop <- ifelse(nearest$Florida >= nearest$Western &
+                        nearest$Florida >= nearest$Southeastern, "Florida",
+                      ifelse(nearest$Southeastern >= nearest$Western, "Southeastern", "Western"))
+nearest$pop_highq <- matrixStats::rowMaxs(as.matrix(as.data.frame(nearest)[,c("Florida", "Western", "Southeastern")]))
+nearest <- nearest[nearest$pop_highq >= 0.5,]
+
+
+nearest_close <- nearest[nearest$alpha_distpen_scale >= .6,]
+# nearest_close <- cbind(nearest_close, st_coordinates(nearest_close))
+
+var_lm <- function(var, data, base_formula, scale_coords = TRUE, colors = NULL){
+  var <- as.character(var)
+  mod <- try(lmerTest::lmer(as.formula(paste0(base_formula, " + ", var)),
+                        data = data), silent = TRUE)
+  if(is(mod, "try-error")){
+    mod <- lm(as.formula(paste0(base_formula, " + ", var)),
+                  data = data)
+  }
+  
+  
+  # marginalize -- no factors or interactions
+  vd <- get_all_vars(mod, data)
+  marg_var <- labels(terms(mod))
+  if(all(unlist(lapply(vd, class))  == "numeric") &
+     all(!grepl(":", marg_var))){
+    pred_data <- as.data.frame(data)[,var, drop = FALSE]
+    marg_var <- marg_var[-which(marg_var == var)]
+    for(i in 1:length(marg_var)){
+      pred_data[,marg_var[i]] <- mean(as.data.frame(data)[,marg_var[i]])
+    }
+    data <- cbind(data, predresp =  predict(mod, pred_data))
+    
+    CI <- data.frame(var = seq(min(as.data.frame(data)[,var]), max(as.data.frame(data)[,var]), length.out = 1000))
+    colnames(CI)[1] <- var
+    for(i in 1:length(marg_var)){
+      CI[,marg_var[i]] <- mean(as.data.frame(data)[,marg_var[i]])
+    }
+    CI <- cbind(CI, predict(mod, newdata = CI, interval = "confidence"))
+    data$adjusted_resp <- data$predresp + residuals(mod)
+  }
+  else{
+    modx <- unlist(lapply(vd, class))
+    modx <- names(modx)[which(modx == "character")]
+    d <- interactions::interact_plot(mod, pred = !!var, modx = !!modx, partial.residuals = TRUE)
+    d <- ggplot2::ggplot_build(d)$data[[2]]
+    d <- d[,c("x", "y")]
+    colnames(d) <- c(var, "adjusted_resp")
+    data$adjusted_resp <- d$adjusted_resp
+    CI <- interactions::interact_plot(mod, pred = !!var, modx = !!modx, interval = TRUE)$data
+    CI <- CI[,-ncol(CI)]
+    colnames(CI) <- c("fit", "X", "Y", modx, var, "lwr", "upr")
+    CI <- as.data.table(CI)
+  }
+  
+  
+  # partial r2
+  # r2 <- rsq::rsq.partial(mod)
+  # r2 <- r2$partial.rsq[which(r2$variable == var)]
+  
+  resp <- gsub("~.+", "", gsub(" ", "", base_formula))
+  
+  p <- ggplot(data, aes_string(x = var, y = "adjusted_resp")) +
+    theme_bw() +
+    ylab(paste0("Marginalized (adjusted) ", resp)) +
+    xlab(var)
+  
+  if(exists("modx")){
+    p <- p +
+      geom_point(alpha = 0.1, mapping = aes_string(color = modx)) +
+      geom_ribbon(data = CI, aes_string(ymin = "lwr", ymax = "upr", x = var, color = modx, fill = modx), 
+                  inherit.aes = FALSE, alpha = .5) +
+      geom_line(data = CI, aes_string(y = "fit", color = modx))
+    if(!is.null(colors)){
+      p <- p +
+        scale_color_manual(values = colors) +
+        scale_fill_manual(values = colors)
+    }
+  }
+  else{
+    p <- p +
+      geom_point(alpha = 0.1) +
+      geom_ribbon(data = CI, aes_string(ymin = "lwr", ymax = "upr", x = var), 
+                  inherit.aes = FALSE, alpha = .5, fill = "gray", color = "blue") +
+      geom_line(data = CI, aes(y = fit), color = "blue")
+  }
+    
+  return(list(data = data, CI = CI, model = mod, p = p))
+}
+
+
+vars <- c("weighted_mean_he", "seg_sites", "weighted_mean_ho", "weighted_mean_fis", "mean_fROH")
+
+mods_trend <- lapply(vars, var_lm, data = nearest, base_formula = "abd_trend ~ X + Y + pop",
+                     colors = khroma::color("highcontrast")(3))
+test <- nearest
+test$abd <- log10(test$abd)
+mods_abd <- lapply(vars, var_lm, data = test, base_formula = "abd ~ X + Y + pop",
+                     colors = khroma::color("highcontrast")(3))
+```
+
+CAR model?
+```{r, eval=FALSE}
+#================stats vs trends========================
+trnds <- sf::st_read("../../data/graspa_ebird-trends_2022/graspa_breeding_ebird-trends_2022.gpkg")
+trnds <- trnds[trnds$season == "breeding",]
+trnds <- st_transform(trnds, st_crs(background))
+trnds <- sf::st_as_sf(trnds)
+trnds <- sf::st_crop(trnds, c(xmin = -140, xmax = -70, ymin = 25, ymax = 60))
+trnds_grid <- sf::st_make_grid(trnds, n = c(100,100))
+trnds_grid <- sf::st_as_sf(trnds_grid)
+trnds_grid <- st_join(trnds_grid, st_centroid(trnds))
+trnds <- trnds_grid[-which(is.na(trnds_grid$abd)),]
+
+
+div_points <- map_stats$genoscape_scaled
+div_points <- reshape2::dcast(div_points, 
+                              formula = x + y + pointID + alpha + nna + alpha_distpen + alpha_distpen_scale ~ variable, value.var = "value")
+div_points <- as.data.table(div_points)
+div_for_unscale <- copy(div_points) # for unscaling later
+div_points[,c("weighted_mean_he", "seg_sites", 
+              "total_pa_corrected", "weighted_mean_ho", 
+              "weighted_mean_fis",
+              "mean_fROH") := lapply(.SD, scale), .SDcols = c("weighted_mean_he", "seg_sites", 
+                                                              "total_pa_corrected", "weighted_mean_ho", 
+                                                              "weighted_mean_fis", "mean_fROH")]
+div_points <- sf::st_as_sf(div_points, coords = c("x", "y"))
+st_crs(div_points) <- st_crs(coords)
+
+# limit to adjacent to points
+nearest <- sf::st_nearest_feature(sf::st_centroid(trnds), div_points)
+nearest <- cbind(trnds, div_points[nearest,])
+nearest[,c("Long", "Lat")] <- sf::st_coordinates(sf::st_centroid(trnds))
+nearestm <- reshape2::melt(nearest, 
+                           id.vars = colnames(nearest)[-which(colnames(nearest) %in% 
+                                                                c("weighted_mean_he", "seg_sites", 
+                                                                  "total_pa_corrected", "weighted_mean_ho", 
+                                                                  "weighted_mean_fis", "mean_fROH"))])
+nearest$geometry <- NULL
+nearest <- cbind(nearest, st_coordinates(st_centroid(nearest)))
+XY_for_unscale <- as.data.table(nearest)[,c("X", "Y")]
+nearest$X <- as.numeric(scale(nearest$X))
+nearest$Y <- as.numeric(scale(nearest$Y))
+
+# read in pixel q values and attach those, classifying which pop each is in. Anything with a max Q below .5 gets dropped as admixed (this is from the distribution of max qs)
+q <- fread("../../data/second_run/three_cluster_merged_q4_incsmall.txt")
+q <- st_as_sf(q, coords = c("x", "y"))
+st_crs(q) <- st_crs(background)
+qnearest <- st_nearest_feature(nearest, q)
+nearest <- cbind(nearest, as.data.table(q)[qnearest,1:3])
+nearest$pop <- ifelse(nearest$Florida >= nearest$Western &
+                        nearest$Florida >= nearest$Southeastern, "Florida",
+                      ifelse(nearest$Southeastern >= nearest$Western, "Southeastern", "Western"))
+nearest$pop_highq <- matrixStats::rowMaxs(as.matrix(as.data.frame(nearest)[,c("Florida", "Western", "Southeastern")]))
+nearest <- nearest[nearest$pop_highq >= 0.5,]
+
+
+dm <- sf::st_distance(nearest, nearest)
+dm <- matrix(as.numeric(dm), nrow(dm))
+dm[dm > 500] <- 0
+C <- geostan::shape2mat(nearest)
+# geostan::sp_diag(nearest$abd_trend, nearest, w = C, name = "Trend")
+cars <- geostan::prep_car_data(dm)
+```
+
+
+Then for TsD
+```{r}
+#================stats vs trends========================
+div_points_tsd <- map_stats_tsd$genoscape_scaled
+div_points_tsd <- reshape2::dcast(div_points_tsd, 
+                              formula = x + y + pointID + alpha + nna + alpha_distpen + alpha_distpen_scale ~ variable, value.var = "value")
+div_points_tsd <- as.data.table(div_points_tsd)
+tsd_for_unscale <- copy(div_points_tsd) # for unscaling later
+div_points_tsd[,c("D", "ws.theta", "ts.theta") := lapply(.SD, scale), .SDcols = c("D", "ws.theta", "ts.theta")]
+div_points_tsd <- sf::st_as_sf(div_points_tsd, coords = c("x", "y"))
+st_crs(div_points_tsd) <- st_crs(coords)
+
+
+nearest_tsd <- sf::st_nearest_feature(sf::st_centroid(trnds), div_points_tsd)
+nearest_tsd <- cbind(sf::st_centroid(trnds), div_points_tsd[nearest_tsd,])
+nearest_tsd[,c("Long", "Lat")] <- sf::st_coordinates(sf::st_centroid(trnds))
+nearestm_tsd <- reshape2::melt(nearest_tsd, 
+                           id.vars = colnames(nearest_tsd)[-which(colnames(nearest_tsd) %in% 
+                                                                c("D", "ws.theta", "ts.theta"))])
+nearest_tsd$geometry <- NULL
+nearest_tsd$geom <- NULL
+nearest_tsd<- sf::st_as_sf(nearest_tsd, coords = c("Long", "Lat"))
+st_crs(nearest_tsd) <- st_crs(background)
+nearest_tsd <- cbind(nearest_tsd, st_coordinates(nearest_tsd))
+XY_for_unscale_tsd <- as.data.table(nearest_tsd)[,c("X", "Y")]
+nearest_tsd$X <- as.numeric(scale(nearest_tsd$X))
+nearest_tsd$Y <- as.numeric(scale(nearest_tsd$Y))
+
+
+# read in pixel q values and attach those, classifying which pop each is in. Anything with a max Q below .5 gets dropped as admixed (this is from the distribution of max qs)
+qnearest_tsd <- st_nearest_feature(nearest_tsd, q)
+nearest_tsd <- cbind(nearest_tsd, as.data.table(q)[qnearest_tsd,1:3])
+nearest_tsd$pop <- ifelse(nearest_tsd$Florida >= nearest_tsd$Western &
+                        nearest_tsd$Florida >= nearest_tsd$Southeastern, "Florida",
+                      ifelse(nearest_tsd$Southeastern >= nearest_tsd$Western, "Southeastern", "Western"))
+nearest_tsd$pop_highq <- matrixStats::rowMaxs(as.matrix(as.data.frame(nearest_tsd)[,c("Florida", "Western", "Southeastern")]))
+nearest_tsd <- nearest_tsd[nearest_tsd$pop_highq >= 0.5,]
+
+# limit to adjacent to points
+nearest_close_tsd <- nearest_tsd[nearest_tsd$alpha_distpen_scale >= .4,]
+
+vars_tsd <- c("D", "ws.theta", "ts.theta")
+
+mods_trend_tsd <- lapply(vars_tsd, var_lm, data = as.data.frame(nearest_tsd), base_formula = "abd_trend ~ X + Y + pop",
+                     colors = khroma::color("highcontrast")(3))
+test_tsd <- nearest_tsd
+test_tsd$abd <- log10(test_tsd$abd)
+mods_abd_tsd <- lapply(vars_tsd, var_lm, data = as.data.frame(test_tsd), base_formula = "abd ~ X + Y + pop",
+                     colors = khroma::color("highcontrast")(3))
+
+```
+
+# Make Figure 4
+The plot will focus on He, ROH, and TsD
+
+## Panel A
+Maps of interpolated stats.
+```{r}
+make_spatial_interp_plot <- function(rsm, points, background, range,
+                                     stat, stat_name, point_size = 3, 
+                                     plot_limits = list(y = c(23, 55), x = c(-140, -65)),
+                                     pal = khroma::scale_fill_hawaii, leg_location = "inside"){
+  p <- ggplot() + 
+    geom_sf(data = background) +
+    geom_sf(data = range, color = ggplot2::alpha("black", .25)) +
+    geom_tile(data = rsm[rsm$variable == stat,], aes(x = x, y = y, fill = value, alpha = alpha_distpen_scale)) +
+    scale_alpha_identity() +
+    geom_sf(data = background, fill = NA) +
+    labs(fill = stat_name) +
+    theme_bw() +
+    xlab("Longitude") +
+    ylab("Latitude")
+
+
+  p <- p +
+    geom_point(data = points, 
+               aes_string(fill = stat, x = "Long", y = "Lat"), 
+               inherit.aes = FALSE, show.legend = FALSE,
+               color = "white", shape = 21, size = point_size)
+  
+  p <- p +
+    pal +
+    coord_sf(xlim = c(plot_limits$x),
+             ylim = c(plot_limits$y))
+  
+  if(leg_location == "inside"){
+     p <- p + theme(axis.text.x = element_text(angle = 90, vjust = .5),
+                 legend.position.inside = c(.01, .01),
+                 legend.position = "inside", 
+                 legend.justification = c("left", "bottom"),
+                 legend.title = element_text(size = 8),
+                 legend.key.height = unit(.8, "lines"),
+                 legend.key.width = unit(.6, "lines"),
+                 legend.text = element_text(size = 6),
+                 legend.box.background = element_blank(),
+                 legend.frame = element_rect(color = "grey"))
+  }
+  else if(leg_location == "right"){
+    p <- p + theme(axis.text.x = element_text(angle = 90, vjust = .5))
+  }
+ 
+  
+  return(p)
+}
+
+
+pHe <- make_spatial_interp_plot(rsm = map_stats$genoscape_scaled, 
+                                points = stats,
+                                background = background, 
+                                range = range, 
+                                stat = "weighted_mean_he", 
+                                pal = khroma::scale_fill_oslo(),
+                                stat_name = expression(italic(H[e])),
+                                leg_location = "right")
+
+pROH <- make_spatial_interp_plot(rsm = map_stats$genoscape_scaled, 
+                                 points = stats,
+                                 background = background, 
+                                 range = range, 
+                                 stat = "mean_fROH", 
+                                 pal = khroma::scale_fill_oslo(reverse = TRUE),
+                                 stat_name = expression(italic(F[ROH])))
+
+pD <- make_spatial_interp_plot(rsm = map_stats_tsd$genoscape_scaled, 
+                               points = TsD_res,
+                               background = background, 
+                               range = range, 
+                               stat = "D", 
+                               pal = khroma::scale_fill_oslo(reverse = TRUE),
+                               stat_name = "Tajima's D")
+```
+
+
+
+## Panel B
+Models with marginalized stats vs trend
+```{r}
+# combine the data across variables
+# diversity
+abd_pd <- c(purrr::map(mods_abd, "data"), purrr::map(mods_abd_tsd, "data"))
+abd_CI <- c(purrr::map(mods_abd, "CI"), purrr::map(mods_abd_tsd, "CI"))
+trend_pd <-  c(purrr::map(mods_trend, "data"), purrr::map(mods_trend_tsd, "data"))
+trend_CI <- c(purrr::map(mods_trend, "CI"), purrr::map(mods_trend_tsd, "CI"))
+names(abd_pd) <- names(abd_CI) <- names(trend_CI) <- names(trend_pd) <- c(vars, vars_tsd)
+
+abd_pd <- rbindlist(abd_pd, idcol = "variable", fill = TRUE)
+abd_CI <- rbindlist(abd_CI, idcol = "variable", use.names = FALSE, fill = TRUE)
+trend_pd <- rbindlist(trend_pd, idcol = "variable", fill = TRUE)
+trend_CI <- rbindlist(trend_CI, idcol = "variable", use.names = FALSE, fill = TRUE)
+colnames(abd_CI)[6] <- colnames(trend_CI)[6] <- "value"
+
+abd_pd <- data.table::melt(abd_pd[,-c("predresp")], id.vars = c("variable", colnames(nearest)[-which(colnames(nearest) %in% vars)], "adjusted_resp"))
+abd_pd <- abd_pd[variable == variable.1,]
+
+vartab <- data.frame(key = c("seg_sites", "weighted_mean_he",
+                             "weighted_mean_ho", "weighted_mean_fis", "mean_fROH", "D", "ts.theta", "ws.theta"),
+                     symbol = c("italic(S)", "italic(H[e])", "italic(H[o])", "italic(F[IS])", "italic(F[ROH])",
+                                "\"Tajima's \" ~ italic(D)", "\"Tajima's \" ~ italic(theta)", "\"Watterson's \" ~ italic(theta)"))
+
+abd_pd[,sym := vartab$symbol[match(variable, vartab$key)]]
+abd_CI[,sym := vartab$symbol[match(variable, vartab$key)]]
+  
+trend_pd <- data.table::melt(trend_pd[,-c("predresp")], id.vars = c("variable", colnames(nearest)[-which(colnames(nearest) %in% vars)], "adjusted_resp"))
+trend_pd <- trend_pd[variable == variable.1,]
+
+trend_pd[,sym := vartab$symbol[match(variable, vartab$key)]]
+trend_CI[,sym := vartab$symbol[match(variable, vartab$key)]]
+
+# unscale/center
+uv <- unique(trend_pd$variable)
+unscale_vars <- rbindlist(list(div_for_unscale, tsd_for_unscale), fill = TRUE)
+
+## function from DWmR, which is off CRAN atm.
+unscale <- function(vals,norm.data,col.ids) {
+  cols <- if (missing(col.ids)) 1:NCOL(vals) else col.ids
+  if (length(cols) != NCOL(vals)) stop('Incorrect dimension of data to unscale.')
+  centers <- attr(norm.data,'scaled:center')[cols]
+  scales <- attr(norm.data,'scaled:scale')[cols]
+  unvals <- scale(vals,center=(-centers/scales),scale=1/scales)
+  attr(unvals,'scaled:center') <- attr(unvals,'scaled:scale') <- NULL
+  unvals
+}
+
+for(i in 1:length(uv)){
+  tscale <- scale(na.omit(unscale_vars[[uv[i]]]))
+  trend_pd[variable == uv[i], unscaled_value := unscale(value, tscale)]
+  trend_CI[variable == uv[i], unscaled_value := unscale(value, tscale)]
+  
+  abd_pd[variable == uv[i], unscaled_value := unscale(value, tscale)]
+  abd_CI[variable == uv[i], unscaled_value := unscale(value, tscale)]
+}
+
+# plot -- we want this split into components in order to keep alignments...
+colnames(trend_pd)[which(colnames(trend_pd) == "longitude")] <- "Longitude"
+colnames(abd_pd)[which(colnames(abd_pd) == "longitude")] <- "Longitude"
+
+trend_pd[pop == "Western", pop := "Central"]
+
+trend_p <- lapply(c("D", "weighted_mean_he", "mean_fROH"), function(tvar){
+  ggplot(data = trend_pd[variable == tvar,] |> dplyr::arrange(factor(pop, levels = c("Central", "Southeastern", "Florida"))), aes(x = unscaled_value, y = adjusted_resp, color = pop)) + 
+    geom_point(alpha = .7) +
+    # khroma::scale_color_davos(range = c(0, .85))  +
+    # ggnewscale::new_scale_color() +
+    # ggnewscale::new_scale_fill() +
+    geom_smooth(aes(x = unscaled_value, y = adjusted_resp), inherit.aes = FALSE, method = "lm", se = FALSE, colour = "#DDAA33") +
+    # geom_line(data = trend_CI[variable == tvar,], aes(y = upr, x = unscaled_value, color = pop, fill = pop), inherit.aes = FALSE, alpha = .5, linetype = "dashed") +
+    # geom_line(data = trend_CI[variable == tvar,], aes(y = lwr, x = unscaled_value, color = pop, fill = pop), inherit.aes = FALSE, alpha = .5, linetype = "dashed") +
+    # geom_ribbon(data = trend_CI[variable == tvar,],
+    #             aes(ymin = lwr, ymax = upr, x = unscaled_value, color = pop, fill = pop), alpha = .5, inherit.aes = FALSE) +
+    theme_bw() +
+    scale_color_manual(values = khroma::color("bright")(3)[c(3,2,1)]) +
+    scale_fill_manual(values = khroma::color("bright")(3)[c(3,2,1)]) +
+    theme(strip.background = element_blank()) +
+    ylab("Partial Residuals, Trend") +
+    xlab(parse(text = trend_pd[variable == tvar,]$sym[1])) +
+    guides(color = guide_legend("Population"),
+           fill = guide_legend("Population"))
+})
+
+
+```
+
+## final combined figure
+Note that the current draft of the paper uses *only $H_{e}$* because the other stats can be a bit biased by sequencing depth and $H_{e}$ is much more reliable across depths since it only uses allele frequencies and depth doesn't skew that as much in theory. This data also shows no trend between depth and $H_{e}$
+```{r}
+nearest[, c("X", "Y","abd_trend")]
+# observed trend:
+plot_limits <- list(y = c(23, 55), x = c(-140, -65))
+ptrend <- nearest[, c("longitude", "latitude","abd_trend")]
+# ptrend <- ptrend[ptrend$abd_trend <= 100,]
+obs_trend <- ggplot() + 
+  geom_sf(data = background) +
+  geom_sf(data = range, color = ggplot2::alpha("black", .25)) +
+  stat_summary_hex(data = ptrend,
+            aes(z = abd_trend, x = longitude, y = latitude), bins = 70) +
+  khroma::scale_fill_vik(midpoint = 0) +
+  geom_sf(data = background, fill = NA) +
+  labs(fill = "eBird Trend") +
+  theme_bw() +
+  xlab("Longitude") +
+  ylab("Latitude")
+obs_trend <- obs_trend +
+  coord_sf(xlim = c(plot_limits$x),
+           ylim = c(plot_limits$y))
+
+obs_trend <- obs_trend + theme(axis.text.x = element_text(angle = 90, vjust = .5))
+
+
+
+c1 <- align_plots(pHe + 
+                    ggtitle("A") +
+                    theme(plot.title = element_text(size = 16),
+                          plot.margin = unit(c(.1, .6, .1, .1), "lines")),
+                  obs_trend +
+                    ggtitle("B") +
+                    theme(plot.title = element_text(size = 16),
+                          plot.margin = unit(c(.1, .6, .1, .1), "lines")),
+                  trend_p[[2]] +
+                    ggtitle("C") +
+                    theme(plot.title = element_text(size = 16),
+                          plot.margin = unit(c(.1, .6, .1, .1), "lines")) +
+                    scale_fill_manual(values = base_colors) +
+                    scale_color_manual(values = base_colors),
+                  align = "vh", axis = "btlr")
+
+F4 <- plot_grid(c1[[1]],
+                NULL,
+                c1[[2]],
+                NULL,
+                c1[[3]], rel_heights = c(2,-.3, 2, -.1, 1.7),
+                nrow = 5)
+
+
+# legend_bottom <- ggpubr::get_legend(trend_p[[1]])
+# trend_p <- lapply(trend_p, function(x){x + guides(color = "none") + guides(fill = "none")})
+# 
+# plot_grid
+# 
+# 
+# 
+# c1 <- align_plots(pHe + 
+#                     ggtitle("A") +
+#                     theme(plot.title = element_text(size = 16), 
+#                           plot.margin = unit(c(.1, .6, .1, .1), "lines")), 
+#                   trend_p[[2]] + 
+#                     ggtitle("B") + 
+#                     theme(plot.title = element_text(size = 16), 
+#                           plot.margin = unit(c(.1, .6, .1, .1), "lines")), 
+#                   align = "vh", axis = "btlr")
+# c2 <- align_plots(pROH + 
+#                     ggtitle("") + 
+#                     theme(plot.title = element_text(size = 16), 
+#                           plot.margin = unit(c(.1, .6, .1, .1), "lines"),
+#                           axis.title.y = element_blank(),
+#                           axis.text.y = element_blank(),
+#                           axis.ticks.y = element_blank()), 
+#                   trend_p[[3]] + 
+#                     ggtitle("") + 
+#                     theme(plot.title = element_text(size = 16), 
+#                           plot.margin = unit(c(.1, .6, .1, .1), "lines"),
+#                           axis.title.y = element_blank()), 
+#                   align = "vh", axis = "btlr")
+# c3 <- align_plots(pD + 
+#                     ggtitle("") + 
+#                     theme(plot.title = element_text(size = 16),
+#                           plot.margin = unit(c(.1, .6, .1, .1), "lines"),
+#                           axis.title.y = element_blank(),
+#                           axis.text.y = element_blank(),
+#                           axis.ticks.y = element_blank()) +
+#                     labs(fill = expression(italic(D))), 
+#                   trend_p[[1]] + 
+#                     ggtitle("") + 
+#                     theme(plot.title = element_text(size = 16),
+#                           plot.margin = unit(c(.1, .6, .1, .1), "lines"),
+#                           axis.title.y = element_blank()), 
+#                   align = "vh", axis = "btlr")
+
+# g1 <- plot_grid(c1[[1]], c2[[1]], c3[[1]],
+#                 NULL, NULL, NULL,
+#                 c1[[2]], c2[[2]], c3[[2]], rel_heights = c(2, -.5, 1))
+# 
+# F4 <- plot_grid(g1, legend_bottom, ncol = 1,
+#                 rel_heights = c(1, .1))
+
+
+save_plot("../../paper/Figures/Figure4.pdf", F4, base_width = 7, base_height = 12)
+```
+
+# Figures S6 and S7
+
+## S6
+This is the same as Figure 3, but with S as well and abundance. First spatial interps:
+```{r}
+pS <- make_spatial_interp_plot(rsm = map_stats$genoscape_scaled, 
+                               points = stats,
+                               background = background, 
+                               range = range, 
+                               stat = "seg_sites", 
+                               pal = khroma::scale_fill_oslo(reverse = FALSE),
+                               stat_name = expression(S),
+                               leg_location = "right")
+
+# pho <- make_spatial_interp_plot(rsm = map_stats$genoscape_scaled, 
+#                                 points = stats,
+#                                 background = background, 
+#                                 range = range, 
+#                                 stat = "weighted_mean_ho", 
+#                                 pal = khroma::scale_fill_oslo(reverse = FALSE),
+#                                 stat_name = expression(H[O]))
+# 
+# pfis <- make_spatial_interp_plot(rsm = map_stats$genoscape_scaled, 
+#                                  points = stats,
+#                                  background = background, 
+#                                  range = range, 
+#                                  stat = "weighted_mean_fis", 
+#                                  pal = khroma::scale_fill_oslo(reverse = TRUE),
+#                                  stat_name = expression(F[IS]))
+```
+
+Then all of the abd/trend lines
+```{r}
+trend_re_p <- lapply(c("D", "weighted_mean_he", "mean_fROH", "seg_sites", "weighted_mean_ho", "weighted_mean_fis"), function(tvar){
+  ggplot(data = trend_pd[variable == tvar,]|> dplyr::arrange(factor(pop, levels = c("Central", "Florida", "Southeastern"))), aes(x = unscaled_value, y = adjusted_resp, color = pop)) + 
+    geom_point(alpha = .7) +
+    # khroma::scale_color_davos(range = c(0, .85))  +
+    # ggnewscale::new_scale_color() +
+    # ggnewscale::new_scale_fill() +
+    geom_smooth(aes(x = unscaled_value, y = adjusted_resp), inherit.aes = FALSE, method = "lm", se = FALSE, colour = "#DDAA33") +
+    # geom_line(data = trend_CI[variable == tvar,], aes(y = upr, x = unscaled_value, color = pop, fill = pop), inherit.aes = FALSE, alpha = .5, linetype = "dashed") +
+    # geom_line(data = trend_CI[variable == tvar,], aes(y = lwr, x = unscaled_value, color = pop, fill = pop), inherit.aes = FALSE, alpha = .5, linetype = "dashed") +
+    # geom_ribbon(data = trend_CI[variable == tvar,],
+    #             aes(ymin = lwr, ymax = upr, x = unscaled_value, color = pop, fill = pop), alpha = .5, inherit.aes = FALSE) +
+    theme_bw() +
+    scale_color_manual(values = base_colors) +
+    scale_fill_manual(values = base_colors) + 
+    theme_bw() +
+    theme(strip.background = element_blank(),
+          legend.position = "bottom", 
+          legend.direction = "horizontal", 
+          legend.title.position = "top",
+          legend.title = element_text(hjust = .5),
+          legend.key.height = unit(1, "lines"),
+          legend.key.width = unit(2, "lines")) +
+    ylab("Partial Residual, Trend") +
+    xlab(parse(text = trend_pd[variable == tvar,]$sym[1])) +
+    guides(color = guide_legend("Population"),
+           fill = guide_legend("Population"))
+})
+
+abd_pd[pop == "Western", pop := "Central"]
+abd_p <- lapply(c("D", "weighted_mean_he", "mean_fROH", "seg_sites", "weighted_mean_ho", "weighted_mean_fis"), function(tvar){
+ ggplot(data = abd_pd[variable == tvar,]|> dplyr::arrange(factor(pop, levels = c("Central", "Florida", "Southeastern"))), aes(x = unscaled_value, y = adjusted_resp, color = pop)) + 
+    geom_point(alpha = .7) +
+    # khroma::scale_color_davos(range = c(0, .85))  +
+    # ggnewscale::new_scale_color() +
+    # ggnewscale::new_scale_fill() +
+    geom_smooth(aes(x = unscaled_value, y = adjusted_resp), inherit.aes = FALSE, method = "lm", se = FALSE, colour = "#DDAA33") +
+    # geom_line(data = trend_CI[variable == tvar,], aes(y = upr, x = unscaled_value, color = pop, fill = pop), inherit.aes = FALSE, alpha = .5, linetype = "dashed") +
+    # geom_line(data = trend_CI[variable == tvar,], aes(y = lwr, x = unscaled_value, color = pop, fill = pop), inherit.aes = FALSE, alpha = .5, linetype = "dashed") +
+    # geom_ribbon(data = trend_CI[variable == tvar,],
+    #             aes(ymin = lwr, ymax = upr, x = unscaled_value, color = pop, fill = pop), alpha = .5, inherit.aes = FALSE) +
+    theme_bw() +
+    scale_color_manual(values = base_colors) +
+    scale_fill_manual(values = base_colors) + 
+    theme_bw() +
+    theme(strip.background = element_blank(),
+          legend.position = "bottom", 
+          legend.direction = "horizontal", 
+          legend.title.position = "top",
+          legend.title = element_text(hjust = .5),
+          legend.key.height = unit(1, "lines"),
+          legend.key.width = unit(2, "lines")) +
+    ylab("Partial Residual, log10(Abundance)") +
+    xlab(parse(text = abd_pd[variable == tvar,]$sym[1])) +
+    guides(color = guide_legend("Population"),
+           fill = guide_legend("Population"))
+})
+
+legend_bottom <- ggpubr::get_legend(trend_re_p[[1]])
+trend_re_p <- lapply(trend_re_p, function(x){x + guides(color = "none", fill = "none")})
+abd_p <- lapply(abd_p, function(x){x + guides(color = "none", fill = "none")})
+```
+
+Then put it together:
+```{r}
+
+c1 <- align_plots(pHe, 
+                  trend_re_p[[2]],
+                  abd_p[[2]],
+                  align = "vh", axis = "btlr")
+c2 <- align_plots(pS, 
+                  trend_re_p[[4]],
+                  abd_p[[4]],
+                  align = "vh", axis = "btlr")
+
+g1 <- plot_grid(c1[[1]], 
+                c2[[1]],
+                c1[[2]], 
+                c2[[2]], 
+                c1[[3]], 
+                c2[[3]],
+                nrow = 3,
+                rel_heights = c(1, 1, 1))
+
+FS6 <- plot_grid(g1, legend_bottom, ncol = 1,
+                rel_heights = c(1, .1))
+save_plot("../../paper/Figures/Figure_S6.pdf", FS6, base_width = 8, base_height = 8)
+
+
+# c1 <- align_plots(pHe, trend_re_p[[2]], abd_p[[2]], align = "vh", axis = "btlr")
+# c2 <- align_plots(pho, trend_re_p[[5]], abd_p[[5]], align = "vh", axis = "btlr")
+# c3 <- align_plots(pS, trend_re_p[[4]], abd_p[[4]], align = "vh", axis = "btlr")
+# c4 <- align_plots(pROH, trend_re_p[[3]], abd_p[[3]], align = "vh", axis = "btlr")
+# c5 <- align_plots(pfis, trend_re_p[[6]], abd_p[[6]], align = "vh", axis = "btlr")
+# c6 <- align_plots(pD, trend_re_p[[1]], abd_p[[1]], align = "vh", axis = "btlr")
+# 
+# g1 <- plot_grid(c1[[1]], c2[[1]], c3[[1]], c4[[1]], c5[[1]], c6[[1]],
+#                 c1[[2]], c2[[2]], c3[[2]], c4[[2]], c5[[2]], c6[[2]],
+#                 c1[[3]], c2[[3]], c3[[3]], c4[[3]], c5[[3]], c6[[3]],
+#                 nrow = 3,
+#                 rel_heights = c(1, 1, 1))
+# 
+# FS6 <- plot_grid(g1, legend_bottom, ncol = 1,
+#                 rel_heights = c(1, .1))
+# save_plot("../../results/GRSP/Figures/Figure_S6.pdf", FS6, base_width = 25, base_height = 15)
+```
+
+## S7
+Very similar to the S6, but without Lat/Long covariates or marginalization (no need for the maps again).
+
+Note that what follows makes plots nearly identical to a simple ggplot call on the initial data, but it's done this way for consistency with the previous, more complicated marginalized plots.
+
+First make the model func.
+```{r}
+var_lm_simple <- function(var, data, resp_var){
+  print(var)
+  var <- as.character(var)
+  mod <- lm(as.formula(paste0(resp_var, " ~ ", var, " + pop")),
+            data = data)
+  
+  # CI <- data.frame(var = seq(min(as.data.frame(data)[,var]), max(as.data.frame(data)[,var]), length.out = 1000))
+  # colnames(CI)[1] <- var
+  # CI <- cbind(CI, predict(mod, newdata = CI, interval = "confidence"))
+
+  p <- ggplot(data, aes_string(x = var, y = resp_var)) +
+    geom_point(alpha = 0.1) +
+    # geom_ribbon(data = CI, aes_string(ymin = "lwr", ymax = "upr", x = var), inherit.aes = FALSE, alpha = .5, fill = "gray", color = "blue") +
+    # geom_line(data = CI, aes(y = fit), color = "blue") +
+    theme_bw() +
+    ylab(resp_var) +
+    xlab(var)
+  
+  data$resp <- data[[resp_var]]
+    
+  return(list(data = data, model = mod, p = p))
+}
+```
+
+Then run for each
+```{r}
+mods_trend_simp <- lapply(vars, var_lm_simple, data = nearest, resp_var = "abd_trend")
+test <- nearest
+test$abd <- log10(test$abd)
+mods_abd_simp <- lapply(vars, var_lm_simple, data = test, resp_var = "abd")
+
+mods_trend_tsd_simp <- lapply(vars_tsd, var_lm_simple, data = as.data.frame(nearest_tsd), resp_var = "abd_trend")
+test <- nearest_tsd
+test$abd <- log10(test$abd)
+mods_abd_tsd_simp <- lapply(vars_tsd, var_lm_simple, data = as.data.frame(test), resp_var = "abd")
+```
+Combine data:
+```{r}
+# combine the data across variables
+# diversity
+abd_pd_simp <- c(purrr::map(mods_abd_simp, "data"), purrr::map(mods_abd_tsd_simp, "data"))
+# abd_CI_simp <- c(purrr::map(mods_abd_simp, "CI"), purrr::map(mods_abd_tsd_simp, "CI"))
+trend_pd_simp <-  c(purrr::map(mods_trend_simp, "data"), purrr::map(mods_trend_tsd_simp, "data"))
+# trend_CI_simp <- c(purrr::map(mods_trend_simp, "CI"), purrr::map(mods_trend_tsd_simp, "CI"))
+names(abd_pd_simp) <-names(trend_pd_simp) <- c(vars, vars_tsd)
+
+abd_pd_simp <- rbindlist(abd_pd_simp, idcol = "variable", fill = TRUE)
+# abd_CI_simp <- rbindlist(abd_CI_simp, idcol = "variable", use.names = FALSE, fill = TRUE)
+trend_pd_simp <- rbindlist(trend_pd_simp, idcol = "variable", fill = TRUE)
+# trend_CI_simp <- rbindlist(trend_CI_simp, idcol = "variable", use.names = FALSE, fill = TRUE)
+# colnames(abd_CI_simp)[2] <- colnames(trend_CI_simp)[2] <- "value"
+
+abd_pd_simp <- data.table::melt(abd_pd_simp, id.vars = c("variable", colnames(nearest)[-which(colnames(nearest) %in% vars)], "resp"))
+abd_pd_simp <- abd_pd_simp[variable == variable.1,]
+
+vartab <- data.frame(key = c("seg_sites", "weighted_mean_he",
+                             "weighted_mean_ho", "weighted_mean_fis", "mean_fROH", "D", "ts.theta", "ws.theta"),
+                     symbol = c("italic(S)", "italic(H[e])", "italic(H[o])", "italic(F[IS])", "italic(F[ROH])",
+                                "\"Tajima's \" ~ italic(D)", "\"Tajima's \" ~ italic(theta)", "\"Watterson's \" ~ italic(theta)"))
+
+abd_pd_simp[,sym := vartab$symbol[match(variable, vartab$key)]]
+# abd_CI_simp[,sym := vartab$symbol[match(variable, vartab$key)]]
+  
+trend_pd_simp <- data.table::melt(trend_pd_simp, id.vars = c("variable", colnames(nearest)[-which(colnames(nearest) %in% vars)], "resp"))
+trend_pd_simp <- trend_pd_simp[variable == variable.1,]
+
+trend_pd_simp[,sym := vartab$symbol[match(variable, vartab$key)]]
+# trend_CI_simp[,sym := vartab$symbol[match(variable, vartab$key)]]
+
+# unscale/center
+uv <- unique(trend_pd_simp$variable)
+unscale_vars <- rbindlist(list(div_for_unscale, tsd_for_unscale), fill = TRUE)
+
+## function from DWmR, which is off CRAN atm.
+unscale <- function(vals,norm.data,col.ids) {
+  cols <- if (missing(col.ids)) 1:NCOL(vals) else col.ids
+  if (length(cols) != NCOL(vals)) stop('Incorrect dimension of data to unscale.')
+  centers <- attr(norm.data,'scaled:center')[cols]
+  scales <- attr(norm.data,'scaled:scale')[cols]
+  unvals <- scale(vals,center=(-centers/scales),scale=1/scales)
+  attr(unvals,'scaled:center') <- attr(unvals,'scaled:scale') <- NULL
+  unvals
+}
+
+for(i in 1:length(uv)){
+  tscale <- scale(na.omit(unscale_vars[[uv[i]]]))
+  trend_pd_simp[variable == uv[i], unscaled_value := unscale(value, tscale)]
+  # trend_CI_simp[variable == uv[i], unscaled_value := unscale(value, tscale)]
+  
+  abd_pd_simp[variable == uv[i], unscaled_value := unscale(value, tscale)]
+  # abd_CI_simp[variable == uv[i], unscaled_value := unscale(value, tscale)]
+}
+
+# plot -- we want this split into components in order to keep alignments...
+colnames(trend_pd_simp)[which(colnames(trend_pd_simp) == "longitude")] <- "Longitude"
+colnames(abd_pd_simp)[which(colnames(abd_pd_simp) == "longitude")] <- "Longitude"
+
+```
+Then prepare plots.
+```{r}
+
+trend_pd_simp[pop == "Western", pop := "Central"]
+trend_re_p_simp <- lapply(c("D", "weighted_mean_he", "mean_fROH", "seg_sites", "weighted_mean_ho", "weighted_mean_fis"), function(tvar){
+   ggplot(data = trend_pd_simp[variable == tvar,]|> dplyr::arrange(factor(pop, levels = c("Central", "Florida", "Southeastern"))), aes(x = unscaled_value, y = resp, color = pop)) + 
+    geom_point(alpha = .7) +
+    # khroma::scale_color_davos(range = c(0, .85))  +
+    # ggnewscale::new_scale_color() +
+    # ggnewscale::new_scale_fill() +
+    geom_smooth(aes(x = unscaled_value, y = resp), inherit.aes = FALSE, method = "lm", se = FALSE, colour = "#DDAA33") +
+    # geom_line(data = trend_CI[variable == tvar,], aes(y = upr, x = unscaled_value, color = pop, fill = pop), inherit.aes = FALSE, alpha = .5, linetype = "dashed") +
+    # geom_line(data = trend_CI[variable == tvar,], aes(y = lwr, x = unscaled_value, color = pop, fill = pop), inherit.aes = FALSE, alpha = .5, linetype = "dashed") +
+    # geom_ribbon(data = trend_CI[variable == tvar,],
+    #             aes(ymin = lwr, ymax = upr, x = unscaled_value, color = pop, fill = pop), alpha = .5, inherit.aes = FALSE) +
+    theme_bw() +
+    scale_color_manual(values = base_colors) +
+    scale_fill_manual(values = base_colors) + 
+    theme_bw() +
+    theme(strip.background = element_blank(),
+          legend.position = "bottom", 
+          legend.direction = "horizontal", 
+          legend.title.position = "top",
+          legend.title = element_text(hjust = .5),
+          legend.key.height = unit(1, "lines"),
+          legend.key.width = unit(2, "lines")) +
+    ylab("Trend") +
+    xlab(parse(text = trend_pd_simp[variable == tvar,]$sym[1]))+
+    guides(color = guide_legend("Population"),
+           fill = guide_legend("Population"))
+})
+
+abd_pd_simp[pop == "Western", pop := "Central"]
+abd_p_simp <- lapply(c("D", "weighted_mean_he", "mean_fROH", "seg_sites", "weighted_mean_ho", "weighted_mean_fis"), function(tvar){
+  ggplot(data = abd_pd_simp[variable == tvar,]|> dplyr::arrange(factor(pop, levels = c("Central", "Florida", "Southeastern"))), aes(x = unscaled_value, y = resp, color = pop)) + 
+    geom_point(alpha = .7) +
+    # khroma::scale_color_davos(range = c(0, .85))  +
+    # ggnewscale::new_scale_color() +
+    # ggnewscale::new_scale_fill() +
+    geom_smooth(aes(x = unscaled_value, y = resp), inherit.aes = FALSE, method = "lm", se = FALSE, colour = "#DDAA33") +
+    # geom_line(data = trend_CI[variable == tvar,], aes(y = upr, x = unscaled_value, color = pop, fill = pop), inherit.aes = FALSE, alpha = .5, linetype = "dashed") +
+    # geom_line(data = trend_CI[variable == tvar,], aes(y = lwr, x = unscaled_value, color = pop, fill = pop), inherit.aes = FALSE, alpha = .5, linetype = "dashed") +
+    # geom_ribbon(data = trend_CI[variable == tvar,],
+    #             aes(ymin = lwr, ymax = upr, x = unscaled_value, color = pop, fill = pop), alpha = .5, inherit.aes = FALSE) +
+    theme_bw() +
+    scale_color_manual(values = base_colors) +
+    scale_fill_manual(values = base_colors) + 
+    theme(strip.background = element_blank(),
+          legend.position = "bottom", 
+          legend.direction = "horizontal", 
+          legend.title.position = "top",
+          legend.title = element_text(hjust = .5),
+          legend.key.height = unit(1, "lines"),
+          legend.key.width = unit(2, "lines")) +
+    ylab("log10(Abundance)") +
+    xlab(parse(text = abd_pd_simp[variable == tvar,]$sym[1]))+
+    guides(color = guide_legend("Population"),
+           fill = guide_legend("Population"))
+})
+
+legend_bottom <- ggpubr::get_legend(trend_re_p_simp[[1]])
+trend_re_p_simp <- lapply(trend_re_p_simp, function(x){x + guides(color = "none")})
+abd_p_simp <- lapply(abd_p_simp, function(x){x + guides(color = "none")})
+```
+
+Lastly, combine into final plots.
+```{r}
+c1 <- align_plots(trend_re_p_simp[[2]], abd_p_simp[[2]], align = "vh", axis = "btlr")
+c2 <- align_plots(trend_re_p_simp[[4]], abd_p_simp[[4]], align = "vh", axis = "btlr")
+
+g1 <- plot_grid(c1[[1]], NULL, c2[[1]],
+                c1[[2]], NULL, c2[[2]], 
+                nrow = 2,
+                rel_heights = c(1, 1),
+                rel_widths = c(1, .01, 1))
+
+FS7 <- plot_grid(g1, legend_bottom, ncol = 1,
+                rel_heights = c(1, .1))
+save_plot("../../paper/Figures/Figure_S7.pdf", FS7, base_width = 10, base_height = 5)
+
+
+# c1 <- align_plots(trend_re_p_simp[[2]], abd_p_simp[[2]], align = "vh", axis = "btlr")
+# c2 <- align_plots(trend_re_p_simp[[5]], abd_p_simp[[5]], align = "vh", axis = "btlr")
+# c3 <- align_plots(trend_re_p_simp[[4]], abd_p_simp[[4]], align = "vh", axis = "btlr")
+# c4 <- align_plots(trend_re_p_simp[[3]], abd_p_simp[[3]], align = "vh", axis = "btlr")
+# c5 <- align_plots(trend_re_p_simp[[6]], abd_p_simp[[6]], align = "vh", axis = "btlr")
+# c6 <- align_plots(trend_re_p_simp[[1]], abd_p_simp[[1]], align = "vh", axis = "btlr")
+# 
+# g1 <- plot_grid(c1[[1]], c2[[1]], c3[[1]], c4[[1]], c5[[1]], c6[[1]],
+#                 c1[[2]], c2[[2]], c3[[2]], c4[[2]], c5[[2]], c6[[2]],
+#                 nrow = 2,
+#                 rel_heights = c(1, 1))
+# 
+# FS7 <- plot_grid(g1, legend_bottom, ncol = 1,
+#                 rel_heights = c(1, .1))
+# save_plot("../../results/GRSP/Figures/Figure_S7.pdf", FS7, base_width = 15, base_height = 10)
+
+# 
+# g1 <- plot_grid(c1[[1]], c4[[1]], c6[[1]],
+#                 c1[[2]], c4[[2]], c6[[2]],
+#                 c1[[3]], c4[[3]], c6[[3]],
+#                 nrow = 3,
+#                 rel_heights = c(1, 1, 1))
+```
+
+
+
+
+# Figures S9
+This figure will compare the observed eBird trends with those predicted under the model (+residuals) to show model fit. Predictions will be made via cross evaluation, holding out via each closest sample group. Note that we are going to exlude everything except the Western CU here, since the SE and FL CUs are all closest to single points and thus won't cross-evaluate when using the model with FL/SE.
+
+## generate training and testing data sets, then run the model fit for each
+### Diversity stats
+Find the closest sg, then split into chunks
+```{r}
+#===========diversity stats==========
+# nearest <- cbind(nearest, sf::st_coordinates(nearest))
+closest_sg <- sf::st_nearest_feature(nearest[nearest$pop == "Western",], sf::st_as_sf(sgs$simplified))
+
+snearest <- nearest
+snearest$abd <- log10(snearest$abd)
+snearest <- snearest[snearest$pop == "Western",]
+div_sets <- split(snearest, closest_sg)
+
+```
+
+Fit the model for each set, then predict holdout testing data.
+```{r}
+tpred <- vector("list", length(div_sets))
+for(i in 1:length(div_sets)){
+  tmods <- vector("list", length(vars))
+  names(tmods) <- vars
+  tpred[[i]] <- tmods
+  for(j in 1:length(tmods)){
+    tmods[[j]] <- lm(as.formula(paste0("abd_trend ~ X + Y + ", vars[j])), rbindlist(div_sets[-i]))
+    tpred[[i]][[j]] <- predict(tmods[[j]], newdata = div_sets[[i]])
+  }
+  tpred[[i]] <- as.data.frame(tpred[[i]])
+  tpred[[i]] <- cbind(div_sets[[i]][,c("X", "Y")], tpred[[i]])
+}
+
+# merge
+tpred <- rbindlist(tpred)
+```
+
+### Tajima's D
+Find the closest sg, then split into chunks
+```{r,eval=FALSE}
+#===========diversity stats==========
+TsD_meta_centers_in <- TsD_meta_centers[which(sg %in% TsD_res$sg),]
+TsD_meta_centers_in <- sf::st_as_sf(TsD_meta_centers_in, coords = c("Long", "Lat"))
+sf::st_crs(TsD_meta_centers_in) <- sf::st_crs(background)
+closest_sg_tsd <- sf::st_nearest_feature(nearest_tsd[nearest_tsd$pop == "Western",], TsD_meta_centers_in)
+
+snearest_tsd <- nearest_tsd
+snearest_tsd$abd <- log10(snearest_tsd$abd)
+div_sets_tsd <- split(snearest_tsd[nearest_tsd$pop == "Western",], closest_sg_tsd)
+
+
+```
+
+Fit the model for each set, then predict holdout testing data.
+```{r, eval=FALSE}
+tpred_tsd <- vector("list", length(div_sets_tsd))
+for(i in 1:length(div_sets_tsd)){
+  tmods_tsd <- lapply(vars_tsd, var_lm, data = rbindlist(div_sets_tsd[-i]), 
+                      base_formula = "abd_trend ~ X + Y")
+  names(tmods_tsd) <- vars_tsd
+  
+  tpred_tsd[[i]] <- lapply(vars_tsd, function(x){
+    predict(tmods_tsd[[x]]$model, newdata = div_sets_tsd[[i]])
+  })
+  
+  names(tpred_tsd[[i]]) <- vars_tsd
+  tpred_tsd[[i]] <- as.data.frame(tpred_tsd[[i]])
+  tpred_tsd[[i]] <- cbind(div_sets_tsd[[i]][,c("X", "Y")], tpred_tsd[[i]])
+}
+
+# merge
+tpred_tsd <- rbindlist(tpred_tsd)
+
+```
+
+## check overall model results
+Models with all sites (inc far) results
+```{r}
+# omod_tsd <- lm(abd_trend ~ D + X + Y, nearest_tsd)
+omod_he <- lm(abd_trend ~ weighted_mean_he + X + Y, nearest)
+omod_froh <- lm(abd_trend ~ mean_fROH + X + Y, nearest)
+
+# summary(omod_tsd); 
+summary(omod_he); summary(omod_froh)
+```
+
+
+
+## combine and organize the data
+```{r}
+# melt, combine with observed, clean up
+tpred$x <- NULL
+fS9d <- merge(tpred, nearest[c("X", "Y","abd_trend")], by = c("X", "Y"))
+fS9d <- melt(fS9d, id.vars = c("X", "Y", "x", "abd_trend"), value.name = "Predicted")
+fS9d[, Observed := abd_trend]
+
+# residuals
+fS9d[,Residual := Predicted - Observed]
+fS9d[,sym := vartab$symbol[match(variable, vartab$key)]]
+
+summary(lm(Predicted ~ Observed, fS9d[fS9d$variable == "weighted_mean_he",]))
+summary(lm(Predicted ~ Observed, fS9d[fS9d$variable == "seg_sites",]))
+
+
+
+
+# # combine div and tsd
+# f3d <- rbind(tpred, tpred_tsd, fill = TRUE)
+# 
+# # melt, combine with observed, clean up
+# f3d <- melt(f3d, id.vars = c("X", "Y"), value.name = "Predicted")
+# f3d <- merge(f3d, nearest[, c("X", "Y","abd_trend")], by = c("X", "Y"))
+# f3d[, Observed := abd_trend]
+# f3d[variable %in% vars_tsd, Observed := NA] # set the tsd predictions to null here
+# f3d$abd_trend <- NULL
+# f3d$geometry.y <- NULL
+# f3d <- merge(f3d, nearest_tsd[, c("X", "Y","abd_trend")], by = c("X", "Y"))
+# f3d[variable %in% vars_tsd, Observed := abd_trend] # set the tsd predictions
+# f3d$geometry <- NULL
+# f3d$abd_trend <- NULL
+# colnames(f3d)[which(colnames(f3d) == "geometry.x")] <- "geometry"
+# 
+# # residuals
+# f3d[,Residual := Predicted - Observed]
+# f3d <- f3d[-which(is.na(Predicted)),]
+# # f3d <- f3d[variable %in% c("weighted_mean_he", "D", "mean_fROH"),]
+# f3d[,sym := vartab$symbol[match(variable, vartab$key)]]
+# ggplot(f3d, aes(x = Observed, y = Predicted, color = X)) +
+#   geom_point(alpha = .1) + geom_smooth(method = "lm") +
+#   facet_wrap(~sym)
+# 
+# summary(lm(Predicted ~ Observed, f3d[f3d$variable == "D",]))
+# summary(lm(Predicted ~ Observed, f3d[f3d$variable == "weighted_mean_he",]))
+# summary(lm(Predicted ~ Observed, f3d[f3d$variable == "mean_fROH",]))
+```
+
+## Plot
+```{r}
+# need to merge into source data to get the correct x and y coords back (they were scaled)
+FS9tmd <- melt(fS9d[variable %in% c("weighted_mean_he", "seg_sites"),], 
+              id.vars = c("X", "Y", "variable", "sym", "x"), variable.name = "source",
+              value.name = "Trend")
+FS9tmd[,source := factor(source, levels = c("Observed", "Predicted", "Residual"))]
+FS9tmd[,variable := factor(variable, levels = c("weighted_mean_he", "seg_sites"))]
+FS9tmd$X <- FS9tmd$Y <- NULL
+FS9tmd <- cbind(FS9tmd, st_coordinates(st_as_sf(FS9tmd)))
+
+prange <- c(-100, 100)
+outlier_locations <- FS9tmd[source == "Observed" & Trend >= 100 | Trend <= -100,]
+FS9tmd <- FS9tmd[-which(x %in% outlier_locations$x),]
+
+ebird_annot <- data.frame(
+        x = c(-Inf),
+        y =  c(-Inf),
+        annotateText = c("eBird Trend"),
+        h = c(-0.13),
+        v = c(-0.2))
+
+# cuberoot <- function(x) sign(x) * (abs(x))^(1/3)
+# cube_trans <- function(){
+#   scales::trans_new('cube', cuberoot, function(x) x^3)
+# }
+
+# cube_breaks <- c(-64, -8, 0, 8, 64)
+# FS9l <- ggplot() +
+#   geom_sf(data = background) +
+#   stat_summary_hex(data = FS9tmd[source == "Observed" & variable == "seg_sites",],
+#             aes(z = Trend, x = X, y = Y), bins = 80) +
+#   geom_sf(data = background, fill = NA, color = ggplot2::alpha("black", .05)) +
+#   geom_sf(data = range, color = ggplot2::alpha("black", .25), fill = NA) +
+#   theme_bw() +
+#   geom_label(data = ebird_annot, aes(x = x, y = y, hjust = h, vjust = v, label = annotateText), 
+#             fill = "white", label.size = 0) +
+#   khroma::scale_fill_vik(midpoint = 0, limits = prange) +
+#   coord_sf(xlim = c(-140, -65), ylim = c(23, 55)) +
+#   theme(strip.background = element_blank(),
+#         plot.margin = margin(b = -1, unit = "lines"), 
+#         legend.position = "bottom") +
+#   xlab("Longitude") +
+#   ylab("Latitude") +
+#   guides(fill = guide_colorbar(title = "Population Trend"))
+
+# FS9Leg <- ggpubr::get_legend(FS9l)
+# 
+# FS9l <- FS9l + guides(fill = "none")
+# 
+# stat_annot <- data.frame(
+#         x = c(-Inf),
+#         y =  c(-Inf),
+#         sym = unique(FS9tmd$sym),
+#         variable = factor(levels(FS9tmd$variable), levels = levels(FS9tmd$variable)),
+#         h = c(-0.13),
+#         v = c(-0.2))
+        
+FS9o <- ggplot() +
+  geom_sf(data = background) +
+  stat_summary_hex(data = FS9tmd[source == "Observed",],
+            aes(z = Trend, x = X, y = Y), bins = 60) +
+  geom_sf(data = background, fill = NA, color = ggplot2::alpha("black", .05)) +
+  geom_sf(data = range, color = ggplot2::alpha("black", .25), fill = NA) +
+  theme_bw() +
+  facet_grid(sym~., labeller = label_parsed) +
+  khroma::scale_fill_vik(midpoint = 0, limits = prange) +
+  coord_sf(xlim = c(-140, -65), ylim = c(23, 55)) +
+  theme(strip.background = element_blank(),
+        axis.text.x = element_text(angle = 90, vjust = .5),
+        plot.margin = margin(b = -1, unit = "lines")) +
+  xlab("Longitude") +
+  ylab("Latitude") +
+  guides(fill = guide_colorbar(title = "eBird Trend"))
+
+FS9p <- ggplot() +
+  geom_sf(data = background) +
+  stat_summary_hex(data = FS9tmd[source == "Predicted",],
+            aes(z = Trend, x = X, y = Y), bins = 60) +
+  geom_sf(data = background, fill = NA, color = ggplot2::alpha("black", .05)) +
+  geom_sf(data = range, color = ggplot2::alpha("black", .25), fill = NA) +
+  # geom_label(data = stat_annot, aes(x = x, y = y, hjust = h, vjust = v, label = sym),
+  #           parse = TRUE, fill = "white", label.size = 0) +
+  theme_bw() +
+  facet_grid(sym~., labeller = label_parsed) +
+  khroma::scale_fill_vik(midpoint = 0, limits = prange) +
+  coord_sf(xlim = c(-140, -65), ylim = c(23, 55)) +
+  theme(strip.background = element_blank(),
+        axis.text.x = element_text(angle = 90, vjust = .5),
+        plot.margin = margin(b = -1, unit = "lines")) +
+  xlab("Longitude") +
+  ylab("Latitude") +
+  guides(fill = guide_colorbar(title = "Predicted Trend"))
+
+FS9r <- ggplot() +
+  geom_sf(data = background) +
+  stat_summary_hex(data = FS9tmd[source == "Residual",],
+            aes(z = Trend, x = X, y = Y), bins = 80) +
+  geom_sf(data = background, fill = NA, color = ggplot2::alpha("black", .05)) +
+  geom_sf(data = range, color = ggplot2::alpha("black", .25), fill = NA) +
+  theme_bw() +
+  facet_grid(sym~., labeller = label_parsed) +
+  khroma::scale_fill_bam(midpoint = 0, reverse = TRUE, 
+                         limits = c(-max(abs(FS9tmd[source == "Residual",]$Trend)),                      
+                                    max(abs(FS9tmd[source == "Residual",]$Trend)))) +
+  coord_sf(xlim = c(-140, -65), ylim = c(23, 55)) +
+  theme(strip.background = element_blank(),
+        axis.text.x = element_text(angle = 90, vjust = .5),
+        plot.margin = margin(b = -1, unit = "lines")) +
+  xlab("Longitude") +
+  ylab("Latitude") +
+  guides(fill = guide_colorbar(title = "Prediction Error"))
+
+FS9 <- plot_grid(FS9o + ggtitle("A"), FS9p + ggtitle("B"), FS9r + ggtitle("C"),
+                rel_widths = c(1, 1, 1),
+                nrow = 1, align = "hv", axis = "trbl")
+
+save_plot("../../paper/Figures/FigureS9.pdf", FS9, base_width = 15, base_height = 6)
+
+```
+# Figure S10
+Now repeat with abundance for FS10
+Fit the model for each set, then predict holdout testing data. The sets have already been generated in the S9 chunk.
+```{r}
+tpred_abd <- vector("list", length(div_sets))
+for(i in 1:length(div_sets)){
+  tmods <- vector("list", length(vars))
+  names(tmods) <- vars
+  tpred_abd[[i]] <- tmods
+  for(j in 1:length(tmods)){
+    tmods[[j]] <- lm(as.formula(paste0("abd ~ X + Y + ", vars[j])), rbindlist(div_sets[-i]))
+    tpred_abd[[i]][[j]] <- predict(tmods[[j]], newdata = div_sets[[i]])
+  }
+  tpred_abd[[i]] <- as.data.frame(tpred_abd[[i]])
+  tpred_abd[[i]] <- cbind(div_sets[[i]][,c("X", "Y")], tpred_abd[[i]])
+}
+
+# merge
+tpred_abd <- rbindlist(tpred_abd)
+```
+
+## check overall model results
+Models with all sites (inc far) results
+```{r}
+# omod_tsd <- lm(abd_trend ~ D + X + Y, nearest_tsd)
+omod_he <- lm(abd ~ weighted_mean_he + X + Y, nearest)
+omod_S <- lm(abd ~ seg_sites + X + Y, nearest)
+
+# summary(omod_tsd); 
+summary(omod_he); summary(omod_S)
+```
+
+
+
+## combine and organize the data
+```{r}
+# melt, combine with observed, clean up
+tpred_abd$x <- NULL
+fS10d <- merge(tpred_abd, nearest[c("X", "Y","abd")], by = c("X", "Y"))
+fS10d <- melt(fS10d, id.vars = c("X", "Y", "x", "abd"), value.name = "Predicted")
+fS10d[, Observed := abd]
+
+# residuals
+fS10d[,Residual := Predicted - Observed]
+fS10d[,sym := vartab$symbol[match(variable, vartab$key)]]
+
+summary(lm(Predicted ~ Observed, fS10d[fS10d$variable == "weighted_mean_he",]))
+summary(lm(Predicted ~ Observed, fS10d[fS10d$variable == "seg_sites",]))
+
+
+
+
+# # combine div and tsd
+# f3d <- rbind(tpred, tpred_tsd, fill = TRUE)
+# 
+# # melt, combine with observed, clean up
+# f3d <- melt(f3d, id.vars = c("X", "Y"), value.name = "Predicted")
+# f3d <- merge(f3d, nearest[, c("X", "Y","abd_trend")], by = c("X", "Y"))
+# f3d[, Observed := abd_trend]
+# f3d[variable %in% vars_tsd, Observed := NA] # set the tsd predictions to null here
+# f3d$abd_trend <- NULL
+# f3d$geometry.y <- NULL
+# f3d <- merge(f3d, nearest_tsd[, c("X", "Y","abd_trend")], by = c("X", "Y"))
+# f3d[variable %in% vars_tsd, Observed := abd_trend] # set the tsd predictions
+# f3d$geometry <- NULL
+# f3d$abd_trend <- NULL
+# colnames(f3d)[which(colnames(f3d) == "geometry.x")] <- "geometry"
+# 
+# # residuals
+# f3d[,Residual := Predicted - Observed]
+# f3d <- f3d[-which(is.na(Predicted)),]
+# # f3d <- f3d[variable %in% c("weighted_mean_he", "D", "mean_fROH"),]
+# f3d[,sym := vartab$symbol[match(variable, vartab$key)]]
+# ggplot(f3d, aes(x = Observed, y = Predicted, color = X)) +
+#   geom_point(alpha = .1) + geom_smooth(method = "lm") +
+#   facet_wrap(~sym)
+# 
+# summary(lm(Predicted ~ Observed, f3d[f3d$variable == "D",]))
+# summary(lm(Predicted ~ Observed, f3d[f3d$variable == "weighted_mean_he",]))
+# summary(lm(Predicted ~ Observed, f3d[f3d$variable == "mean_fROH",]))
+```
+
+## Plot
+```{r}
+# need to merge into source data to get the correct x and y coords back (they were scaled)
+FS10tmd <- melt(fS10d[variable %in% c("weighted_mean_he", "seg_sites"),], 
+              id.vars = c("X", "Y", "variable", "sym", "x"), variable.name = "source",
+              value.name = "Abundance")
+FS10tmd[,source := factor(source, levels = c("Observed", "Predicted", "Residual"))]
+FS10tmd[,variable := factor(variable, levels = c("weighted_mean_he", "seg_sites"))]
+FS10tmd$X <- FS10tmd$Y <- NULL
+FS10tmd <- cbind(FS10tmd, st_coordinates(st_as_sf(FS10tmd)))
+
+prange <- c(min(FS10tmd$Abundance), max(FS10tmd$Abundance))
+# outlier_locations <- FS10tmd[source == "Observed" & Trend >= 100 | Trend <= -100,]
+# FS10tmd <- FS10tmd[-which(x %in% outlier_locations$x),]
+
+ebird_annot <- data.frame(
+        x = c(-Inf),
+        y =  c(-Inf),
+        annotateText = c("eBird Trend"),
+        h = c(-0.13),
+        v = c(-0.2))
+
+# cuberoot <- function(x) sign(x) * (abs(x))^(1/3)
+# cube_trans <- function(){
+#   scales::trans_new('cube', cuberoot, function(x) x^3)
+# }
+
+# cube_breaks <- c(-64, -8, 0, 8, 64)
+# FS10l <- ggplot() +
+#   geom_sf(data = background) +
+#   stat_summary_hex(data = FS10tmd[source == "Observed" & variable == "seg_sites",],
+#             aes(z = Trend, x = X, y = Y), bins = 80) +
+#   geom_sf(data = background, fill = NA, color = ggplot2::alpha("black", .05)) +
+#   geom_sf(data = range, color = ggplot2::alpha("black", .25), fill = NA) +
+#   theme_bw() +
+#   geom_label(data = ebird_annot, aes(x = x, y = y, hjust = h, vjust = v, label = annotateText), 
+#             fill = "white", label.size = 0) +
+#   khroma::scale_fill_vik(midpoint = 0, limits = prange) +
+#   coord_sf(xlim = c(-140, -65), ylim = c(23, 55)) +
+#   theme(strip.background = element_blank(),
+#         plot.margin = margin(b = -1, unit = "lines"), 
+#         legend.position = "bottom") +
+#   xlab("Longitude") +
+#   ylab("Latitude") +
+#   guides(fill = guide_colorbar(title = "Population Trend"))
+
+# FS10Leg <- ggpubr::get_legend(FS10l)
+# 
+# FS10l <- FS10l + guides(fill = "none")
+# 
+# stat_annot <- data.frame(
+#         x = c(-Inf),
+#         y =  c(-Inf),
+#         sym = unique(FS10tmd$sym),
+#         variable = factor(levels(FS10tmd$variable), levels = levels(FS10tmd$variable)),
+#         h = c(-0.13),
+#         v = c(-0.2))
+        
+FS10o <- ggplot() +
+  geom_sf(data = background) +
+  stat_summary_hex(data = FS10tmd[source == "Observed",],
+            aes(z = Abundance, x = X, y = Y), bins = 60) +
+  geom_sf(data = background, fill = NA, color = ggplot2::alpha("black", .05)) +
+  geom_sf(data = range, color = ggplot2::alpha("black", .25), fill = NA) +
+  theme_bw() +
+  facet_grid(sym~., labeller = label_parsed) +
+  khroma::scale_fill_lajolla(limits = prange) +
+  coord_sf(xlim = c(-140, -65), ylim = c(23, 55)) +
+  theme(strip.background = element_blank(),
+        axis.text.x = element_text(angle = 90, vjust = .5),
+        plot.margin = margin(b = -1, unit = "lines")) +
+  xlab("Longitude") +
+  ylab("Latitude") +
+  guides(fill = guide_colorbar(title = "eBird log10(Abundance)"))
+
+FS10p <- ggplot() +
+  geom_sf(data = background) +
+  stat_summary_hex(data = FS10tmd[source == "Predicted",],
+            aes(z = Abundance, x = X, y = Y), bins = 60) +
+  geom_sf(data = background, fill = NA, color = ggplot2::alpha("black", .05)) +
+  geom_sf(data = range, color = ggplot2::alpha("black", .25), fill = NA) +
+  # geom_label(data = stat_annot, aes(x = x, y = y, hjust = h, vjust = v, label = sym),
+  #           parse = TRUE, fill = "white", label.size = 0) +
+  theme_bw() +
+  facet_grid(sym~., labeller = label_parsed) +
+  khroma::scale_fill_lajolla(midpoint = 0, limits = prange) +
+  coord_sf(xlim = c(-140, -65), ylim = c(23, 55)) +
+  theme(strip.background = element_blank(),
+        axis.text.x = element_text(angle = 90, vjust = .5),
+        plot.margin = margin(b = -1, unit = "lines")) +
+  xlab("Longitude") +
+  ylab("Latitude") +
+  guides(fill = guide_colorbar(title = "Predicted log10(Abundance)"))
+
+FS10r <- ggplot() +
+  geom_sf(data = background) +
+  stat_summary_hex(data = FS10tmd[source == "Residual",],
+            aes(z = Abundance, x = X, y = Y), bins = 80) +
+  geom_sf(data = background, fill = NA, color = ggplot2::alpha("black", .05)) +
+  geom_sf(data = range, color = ggplot2::alpha("black", .25), fill = NA) +
+  theme_bw() +
+  facet_grid(sym~., labeller = label_parsed) +
+  khroma::scale_fill_bam(midpoint = 0, reverse = TRUE, 
+                         limits = c(-max(abs(FS10tmd[source == "Residual",]$Abundance)),                      
+                                    max(abs(FS10tmd[source == "Residual",]$Abundance)))) +
+  coord_sf(xlim = c(-140, -65), ylim = c(23, 55)) +
+  theme(strip.background = element_blank(),
+        axis.text.x = element_text(angle = 90, vjust = .5),
+        plot.margin = margin(b = -1, unit = "lines")) +
+  xlab("Longitude") +
+  ylab("Latitude") +
+  guides(fill = guide_colorbar(title = "Prediction Error"))
+
+FS10 <- plot_grid(FS10o + ggtitle("A"), FS10p + ggtitle("B"), FS10r + ggtitle("C"),
+                rel_widths = c(1, 1, 1),
+                nrow = 1, align = "hv", axis = "trbl")
+
+save_plot("../../paper/Figures/FigureS10.pdf", FS10, base_width = 15, base_height = 6)
+
+```
+
+
+# Figure S8
+Cross-evaluation regressions, for trend and abundance for all stats.
+
+Final plot -- limit the X axis on FS10 to show trend without those uninfluential outliers (the ones from SW Texas with a really high trend), since they make it harder to see the correlations. The slope doesn't change essentially at all with them included; say this in the caption.
+```{r}
+FS8T <- ggplot(fS9d[variable %in% c("weighted_mean_he", "seg_sites") &
+                      abd_trend <= 100,], aes(x = Observed, y = Predicted)) +
+  facet_grid(~sym,labeller = label_parsed) +
+  geom_hex() +
+  geom_smooth(method = "lm", color = alpha("black", .2)) +
+  khroma::scale_fill_davos(reverse = TRUE, trans = "log10") +
+  theme_bw() +
+  theme(strip.background = element_blank()) +
+  guides(fill = guide_colorbar(title = "# geographic points")) +
+  ylab("Predicted eBird Trend") +
+  xlab("Observed eBird Trend")
+
+FS8A <- ggplot(fS10d[variable %in% c("weighted_mean_he", "seg_sites"),], aes(x = Observed, y = Predicted)) +
+  facet_grid(~sym,labeller = label_parsed) +
+  geom_hex() +
+  geom_smooth(method = "lm", color = alpha("black", .2)) +
+  khroma::scale_fill_davos(reverse = TRUE, trans = "log10") +
+  theme_bw() +
+  theme(strip.background = element_blank()) +
+  guides(fill = guide_colorbar(title = "# geographic points")) +
+  ylab("Predicted log10(Abundance)") +
+  xlab("log10(Abundance)")
+
+FS8l <- ggpubr::get_legend(FS8A)
+
+FS8 <- plot_grid(FS8T + guides(fill = "none"),
+                  FS8A + guides(fill = "none"), 
+                  align = "tlbr", axis = "vh", nrow = 2)
+FS8 <- plot_grid(FS8, 
+                  FS8l, 
+                  ncol = 2, rel_widths = c(1, .2))
+
+save_plot("../../paper/Figures/Figure_S8.pdf", FS8, base_height = 5, base_width = 9)
+```
+
+## Figure S11/S12
+Maps for abundance/trend predictions for all stats. We already have all of the data calculated, just need to plot
+
+S11 is the trend. 
+```{r}
+F3tmd <- melt(f3d[variable %in% c("weighted_mean_he", "D", "mean_fROH", "weighted_mean_ho", "weighted_mean_fis", "seg_sites"),], 
+              id.vars = c("X", "Y", "variable", "sym", "geometry"), variable.name = "source",
+              value.name = "Trend")
+F3tmd[,source := factor(source, levels = c("Observed", "Predicted", "Residual"))]
+F3tmd[,variable := factor(variable, levels = c("D", "weighted_mean_fis", "mean_fROH",  "weighted_mean_he", "weighted_mean_ho", "seg_sites"))]
+F3tmd$X <- F3tmd$Y <- NULL
+
+F3tmd <- cbind(F3tmd, st_coordinates(st_as_sf(F3tmd)))
+
+prange <- c(-100, 100)
+outlier_locations <- F3tmd[source == "Observed" & Trend >= 100 | Trend <= -100,]
+F3tmd <- F3tmd[-which(geometry %in% outlier_locations$geometry),]
+
+prange <- range(F3tmd$Trend)
+
+vals_trnd <- ggplot(data = F3tmd[source == "Predicted",]) +
+  geom_sf(data = background) +
+  stat_summary_hex(aes(z = Trend, x = X, y = Y), bins = 80) +
+  geom_sf(data = background, fill = NA, color = ggplot2::alpha("black", .05)) +
+  geom_sf(data = range, color = ggplot2::alpha("black", .25), fill = NA) +
+  theme_bw() +
+  facet_wrap(~sym, labeller = label_parsed, ncol = 2) +
+  khroma::scale_fill_vik(midpoint = 0, limits = prange) +
+  coord_sf(xlim = c(-140, -65), ylim = c(23, 55)) +
+  theme(strip.background = element_blank(),
+        plot.margin = margin(b = -1, unit = "lines")) +
+  xlab("Longitude") +
+  ylab("Latitude") +
+  guides(fill = "none")
+
+F3lre <- ggplot() +
+  geom_sf(data = background) +
+  stat_summary_hex(data = F3tmd[source == "Observed" & variable == "D",],
+            aes(z = Trend, x = X, y = Y), bins = 80) +
+  geom_sf(data = background, fill = NA, color = ggplot2::alpha("black", .05)) +
+  geom_sf(data = range, color = ggplot2::alpha("black", .25), fill = NA) +
+  theme_bw() +
+  geom_label(data = ebird_annot, aes(x = x, y = y, hjust = h, vjust = v, label = annotateText), 
+            fill = "white", label.size = 0) +
+  khroma::scale_fill_vik(midpoint = 0, limits = prange) +
+  coord_sf(xlim = c(-140, -65), ylim = c(23, 55)) +
+  theme(strip.background = element_blank(),
+        plot.margin = margin(b = -1, unit = "lines")) +
+  xlab("Longitude") +
+  ylab("Latitude") +
+  guides(fill = guide_colorbar(title = "Population Trend"))
+
+FS11 <- plot_grid(plot_grid(F3lre + guides(fill = "none"), 
+                            vals_trnd,
+                            ncol = 1, align = "tlbr", axis = "vh",
+                            rel_heights = c(.5, 1)), 
+                  ggpubr::get_legend(F3lre),
+                  nrow = 1, rel_widths = c(1, .2))
+save_plot("../../results/GRSP/Figures/Figure_S11.pdf", FS11, base_height = 15, base_width = 12)
+
+```
+
+S12 is abd.
+```{r}
+F3tmd_abd <- melt(f3d_abd[variable %in% c("weighted_mean_he", "D", "mean_fROH", "weighted_mean_ho", "weighted_mean_fis", "seg_sites"),], 
+              id.vars = c("X", "Y", "variable", "sym", "geometry"), variable.name = "source",
+              value.name = "Abundance")
+F3tmd_abd[,source := factor(source, levels = c("Observed", "Predicted", "Residual"))]
+F3tmd_abd[,variable := factor(variable, levels = c("D", "weighted_mean_fis", "mean_fROH",  "weighted_mean_he", "weighted_mean_ho", "seg_sites"))]
+F3tmd_abd$X <- F3tmd_abd$Y <- NULL
+
+F3tmd_abd <- cbind(F3tmd_abd, st_coordinates(st_as_sf(F3tmd_abd)))
+
+prange_abd <- range(10^F3tmd_abd[source != "Residual",]$Abundance)
+
+vals_abd <- ggplot(data = F3tmd_abd[source == "Predicted",]) +
+  geom_sf(data = background) +
+  stat_summary_hex(aes(z = 10^Abundance, x = X, y = Y), bins = 80) +
+  geom_sf(data = background, fill = NA, color = ggplot2::alpha("black", .05)) +
+  geom_sf(data = range, color = ggplot2::alpha("black", .25), fill = NA) +
+  theme_bw() +
+  facet_wrap(~sym, labeller = label_parsed, ncol = 2) +
+  khroma::scale_fill_lajolla(limits = prange_abd) +
+  coord_sf(xlim = c(-140, -65), ylim = c(23, 55)) +
+  theme(strip.background = element_blank(),
+        plot.margin = margin(b = -1, unit = "lines")) +
+  xlab("Longitude") +
+  ylab("Latitude") +
+  guides(fill = "none")
+
+
+# also need the base plot
+ebird_annot_abd <- data.frame(
+        x = c(-Inf),
+        y =  c(-Inf),
+        annotateText = c("eBird Abundance"),
+        h = c(-0.13),
+        v = c(-0.2))
+
+FS12abdref <- ggplot() +
+  geom_sf(data = background) +
+  stat_summary_hex(data = F3tmd_abd[source == "Observed" & variable == "D",],
+            aes(z = 10^Abundance, x = X, y = Y), bins = 80) +
+  geom_sf(data = background, fill = NA, color = ggplot2::alpha("black", .05)) +
+  geom_sf(data = range, color = ggplot2::alpha("black", .25), fill = NA) +
+  theme_bw() +
+  geom_label(data = ebird_annot_abd, aes(x = x, y = y, hjust = h, vjust = v, label = annotateText), 
+            fill = "white", label.size = 0) +
+  khroma::scale_fill_lajolla(limits = prange_abd) +
+  coord_sf(xlim = c(-140, -65), ylim = c(23, 55)) +
+  theme(strip.background = element_blank(),
+        plot.margin = margin(b = -1, unit = "lines")) +
+  xlab("Longitude") +
+  ylab("Latitude") +
+  guides(fill = guide_colorbar(title = "Population Abundance"))
+
+
+FS12 <- plot_grid(plot_grid(FS12abdref + guides(fill = "none"), 
+                            vals_abd,
+                            ncol = 1, align = "tlbr", axis = "vh",
+                            rel_heights = c(.5, 1)), 
+                  ggpubr::get_legend(FS12abdref),
+                  nrow = 1, rel_widths = c(1, .2))
+save_plot("../../results/GRSP/Figures/Figure_S12.pdf", FS12, base_height = 15, base_width = 12)
+
+```
+
+## Figures S13
+Same as 11/12, but with no genetic co-variates.
+
+First need to do the cross-evaluations. Tsd is *technically* on a slightly different grid of points, but the model is basically identical so skip it:
+```{r}
+tpred_abd_simp <- vector("list", length(div_sets))
+tpred_trnd_simp <- tpred_abd_simp
+for(i in 1:length(div_sets)){
+  #abd
+  tmod <- lm(abd ~ X + Y, rbindlist(div_sets[-i]))
+  tpred_abd_simp[[i]] <- predict(tmod, newdata = div_sets[[i]])
+  tpred_abd_simp[[i]] <- cbind(div_sets[[i]][,c("X", "Y", "abd")], Predicted = tpred_abd_simp[[i]])
+  
+  #trend
+  tmod <- lm(abd_trend ~ X + Y, rbindlist(div_sets[-i]))
+  tpred_trnd_simp[[i]] <- predict(tmod, newdata = div_sets[[i]])
+  tpred_trnd_simp[[i]] <- cbind(div_sets[[i]][,c("X", "Y", "abd_trend")], Predicted = tpred_trnd_simp[[i]])
+}
+
+# merge
+tpred_abd_simp <- rbindlist(tpred_abd_simp)
+tpred_trnd_simp <- rbindlist(tpred_trnd_simp)
+colnames(tpred_abd_simp)[3] <- colnames(tpred_trnd_simp)[3] <- "Observed"
+
+# melt
+abd_simpm <- melt(tpred_abd_simp, id.vars = c("X", "Y", "geometry"), variable.name = "source",
+                  value.name = "Abundance")
+trnd_simpm <- melt(tpred_trnd_simp, id.vars = c("X", "Y", "geometry"), variable.name = "source",
+                  value.name = "Trend")
+```
+
+Then plot.
+```{r}
+# Trend on top
+trnd_simpm$X <- trnd_simpm$Y <- NULL
+trnd_simpm <- cbind(trnd_simpm, st_coordinates(st_as_sf(trnd_simpm)))
+
+FS13t <- ggplot() +
+  geom_sf(data = background) +
+  stat_summary_hex(data = trnd_simpm,
+            aes(z = Trend, x = X, y = Y), bins = 80) +
+  geom_sf(data = background, fill = NA, color = ggplot2::alpha("black", .05)) +
+  geom_sf(data = range, color = ggplot2::alpha("black", .25), fill = NA) +
+  theme_bw() +
+  facet_grid(~source) +
+  khroma::scale_fill_vik(midpoint = 0) +
+  coord_sf(xlim = c(-140, -65), ylim = c(23, 55)) +
+  theme(strip.background = element_blank(),
+        plot.margin = margin(b = -1, unit = "lines")) +
+  xlab("Longitude") +
+  ylab("Latitude") +
+  guides(fill = guide_colorbar(title = "Population\nTrend"))
+
+# Abundance below
+abd_simpm$X <- abd_simpm$Y <- NULL
+abd_simpm <- cbind(abd_simpm, st_coordinates(st_as_sf(abd_simpm)))
+
+FS13b <- ggplot() +
+  geom_sf(data = background) +
+  stat_summary_hex(data = abd_simpm,
+            aes(z = 10^Abundance, x = X, y = Y), bins = 80) +
+  geom_sf(data = background, fill = NA, color = ggplot2::alpha("black", .05)) +
+  geom_sf(data = range, color = ggplot2::alpha("black", .25), fill = NA) +
+  theme_bw() +
+  facet_grid(~source) +
+  khroma::scale_fill_lajolla() +
+  coord_sf(xlim = c(-140, -65), ylim = c(23, 55)) +
+  theme(strip.background = element_blank(),
+        plot.margin = margin(b = -1, unit = "lines")) +
+  xlab("Longitude") +
+  ylab("Latitude") +
+  guides(fill = guide_colorbar(title = "Population\nAbundance"))
+
+FS13 <- plot_grid(FS13t, FS13b, nrow = 2, align = "hv", axis = "tlbr")
+
+save_plot("../../results/GRSP/Figures/Figure_S13.pdf", FS13, base_height = 7, base_width = 10)
+```
+
+## Table 2 + S2
+These are model comparison tables for trend and abundance. We use the not close only models, since these should be weaker in general (but more interesting)
+```{r}
+# w/everything -- trend
+omod_tsd <- lm(abd_trend ~ D + X + Y + pop, nearest_tsd)
+omod_he <- lm(abd_trend ~ weighted_mean_he + X + Y+ pop, nearest)
+omod_froh <- lm(abd_trend ~ mean_fROH + X + Y+ pop, nearest)
+omod_fis <- lm(abd_trend ~ weighted_mean_fis + X + Y+ pop, nearest)
+omod_ho <- lm(abd_trend ~ weighted_mean_ho + X + Y+ pop, nearest)
+omod_S <- lm(abd_trend ~ seg_sites + X + Y+ pop, nearest)
+
+# only spatial -- trend
+omod_so <- lm(abd_trend ~ X + Y, nearest) # note, every ANOVA is significant
+
+# w/everything -- abd
+omod_abd_tsd <- lm(abd ~ D + X + Y+ pop, nearest_tsd)
+omod_abd_he <- lm(abd ~ weighted_mean_he + X + Y+ pop, nearest)
+omod_abd_froh <- lm(abd ~ mean_fROH + X + Y+ pop, nearest)
+omod_abd_fis <- lm(abd ~ weighted_mean_fis + X + Y+ pop, nearest)
+omod_abd_ho <- lm(abd ~ weighted_mean_ho + X + Y+ pop, nearest)
+omod_abd_S <- lm(abd ~ seg_sites + X + Y+ pop, nearest)
+
+# only spatial -- abd
+omod_abd_so <- lm(abd ~ X + Y, nearest) # note, every ANOVA is significant
+
+# put the table together
+sjPlot::tab_model(omod_he, omod_ho, omod_S, omod_froh, omod_fis, omod_tsd, omod_so,
+                  file = "../../results/GRSP/Figures/Table_2trnd.doc")
+
+sjPlot::tab_model(omod_abd_he, omod_abd_ho, omod_abd_S, omod_abd_froh, omod_abd_fis, omod_abd_tsd, omod_abd_so,
+                  file = "../../results/GRSP/Figures/Table_S2sabd.doc")
+
+```
+
+## Tables for no lat/long covariate; S3 and 4
+These are model comparison tables for trend and abundance. We use the not close only models, since these should be weaker in general (but more interesting)
+```{r}
+# w/everything -- trend
+omod_tsd_base <- lm(abd_trend ~ D+ pop, nearest_tsd)
+omod_he_base <- lm(abd_trend ~ weighted_mean_he+ pop, nearest)
+omod_froh_base <- lm(abd_trend ~ mean_fROH+ pop, nearest)
+omod_fis_base <- lm(abd_trend ~ weighted_mean_fis+ pop, nearest)
+omod_ho_base <- lm(abd_trend ~ weighted_mean_ho+ pop, nearest)
+omod_S_base <- lm(abd_trend ~ seg_sites+ pop, nearest)
+
+# only spatial -- trend
+omod_so_base <- lm(abd_trend ~ 1, nearest) # note, every ANOVA is significant
+
+# w/everything -- abd
+omod_abd_tsd_base <- lm(abd ~ D+ pop, nearest_tsd)
+omod_abd_he_base <- lm(abd ~ weighted_mean_he+ pop, nearest)
+omod_abd_froh_base <- lm(abd ~ mean_fROH+ pop, nearest)
+omod_abd_fis_base <- lm(abd ~ weighted_mean_fis+ pop, nearest)
+omod_abd_ho_base <- lm(abd ~ weighted_mean_ho+ pop, nearest)
+omod_abd_S_base <- lm(abd ~ seg_sites+ pop, nearest)
+
+# only spatial -- abd
+omod_abd_so_base <- lm(abd ~ 1, nearest) # note, every ANOVA is significant
+
+# put the table together
+sjPlot::tab_model(omod_he_base, omod_ho_base, omod_S_base, omod_froh_base, omod_fis_base, omod_tsd_base, omod_so_base,
+                  file = "../../results/GRSP/Figures/Table_3trnd_base.doc")
+
+sjPlot::tab_model(omod_abd_he_base, omod_abd_ho_base, omod_abd_S_base, omod_abd_froh_base, omod_abd_fis_base, omod_abd_tsd_base, omod_abd_so_base,
+                  file = "../../results/GRSP/Figures/Table_4abd_base.doc")
+
+```
+
+## Table S7 and S8
+```{r}
+# abd
+abd_co_tsd <- lm(Predicted ~ Observed, f3d_abd[f3d_abd$variable == "D",])
+abd_co_ho <- lm(Predicted ~ Observed, f3d_abd[f3d_abd$variable == "weighted_mean_ho",])
+abd_co_he <- lm(Predicted ~ Observed, f3d_abd[f3d_abd$variable == "weighted_mean_he",])
+abd_co_fis <- lm(Predicted ~ Observed, f3d_abd[f3d_abd$variable == "weighted_mean_fis",])
+abd_co_froh <- lm(Predicted ~ Observed, f3d_abd[f3d_abd$variable == "mean_fROH",])
+abd_co_S <- lm(Predicted ~ Observed, f3d_abd[f3d_abd$variable == "seg_sites",])
+abd_co_NULL <- lm(Predicted ~ Observed, tpred_abd_simp)
+
+# trnd
+trnd_co_tsd <- lm(Predicted ~ Observed, f3d[f3d$variable == "D",])
+trnd_co_ho <- lm(Predicted ~ Observed, f3d[f3d$variable == "weighted_mean_ho",])
+trnd_co_he <- lm(Predicted ~ Observed, f3d[f3d$variable == "weighted_mean_he",])
+trnd_co_fis <- lm(Predicted ~ Observed, f3d[f3d$variable == "weighted_mean_fis",])
+trnd_co_froh <- lm(Predicted ~ Observed, f3d[f3d$variable == "mean_fROH",])
+trnd_co_S <- lm(Predicted ~ Observed, f3d[f3d$variable == "seg_sites",])
+trnd_co_NULL <- lm(Predicted ~ Observed, tpred_trnd_simp)
+
+# put the table together
+sjPlot::tab_model(trnd_co_he, trnd_co_ho, trnd_co_S, trnd_co_froh, trnd_co_fis, trnd_co_tsd, trnd_co_NULL,
+                  file = "../../results/GRSP/Figures/Table_S7trnd.doc", 
+                  show.r2 = TRUE)
+
+sjPlot::tab_model(abd_co_he, abd_co_ho, abd_co_S, abd_co_froh, abd_co_fis, abd_co_tsd, abd_co_NULL,
+                  file = "../../results/GRSP/Figures/Table_S8abd.doc", 
+                  show.r2 = TRUE)
+
+```
+

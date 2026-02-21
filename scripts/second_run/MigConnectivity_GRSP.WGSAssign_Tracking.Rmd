@@ -1,0 +1,573 @@
+---
+title: "MigConnectivity-GRSP"
+author: "Christen Bossu"
+date: "1/10/2024"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+##MigConnectivity for strength of connectivity
+```{r}
+#devtools::install_github(repo = "SMBC-NZP/MigConnectivity", ref = "devpsi2")
+```
+
+```{r}
+# Sys.setenv("PROJ_LIB"="/Library/Frameworks/R.framework/Resources/library/sf/proj")
+library(MigConnectivity)
+library(mignette)
+library(terra)
+library(lwgeom)
+library(tidyverse)
+library(xlsx)
+#library(OriGen)
+library(sf)
+library(data.table)
+
+```
+
+#Read in polygons of breeding 
+
+```{r}
+genoscape <- st_read("../../misc/GRSP_CUs.shp") %>% filter(CU!="Florida")
+
+#IF used all clusters- this is the order
+#genoscape$Cluster <- c("Georgia", "Florida", "Central","MD_Admixed")
+#Remove FL, there is no assignment to
+genoscape$Cluster <- c("Georgia", "Central","MD_Admixed")
+
+ggplot() +
+  geom_sf(data = genoscape,alpha = 0.75, aes(fill = Cluster)) +
+  #scale_fill_manual(values = cluster_colors) +
+  theme_bw()
+
+origin.names <- genoscape$Cluster
+origin.names
+
+# object with the number of originSites 
+nOriginSites <- 3
+```
+
+##Ecoregions- genetics (need to get FL and Carribean from GL)
+```{r, eval=FALSE}
+ecoregions<-read_sf("GRSP_ecoregions_finer/regions.shp") %>% st_set_crs(4326) %>% st_transform(crs=4326) %>% 
+  group_by(Region) %>%
+  summarise(
+    # Example of how to handle non-geometry attributes (optional)
+    # total_population = sum(population_col, na.rm = TRUE),
+    # average_value = mean(value_col, na.rm = TRUE),
+
+    # The key step to merge geometries
+    geometry = sf::st_union(geometry)
+  ) %>%
+  ungroup() %>% 
+  #filter(Region=="Atlantic Lowland Mexico"|Region=="Highland Central America"|Region=="Highland/Interior Mexico"|Region=="Lowland Central America"|Region=="Southwest Mexico"|Region=="Southeastern US"|Region=="Caribbean") %>%  
+  sf::st_as_sf()
+ecoregions$Region
+
+ggplot() +
+  geom_sf(data = ecoregions,alpha = 0.75, aes(fill = Region)) +
+  #scale_fill_manual(values = cluster_colors) +
+  theme_bw()
+
+```
+
+```{r, eval=FALSE}
+##GL region
+sf_use_s2(FALSE)
+# SpatVector from terra package
+regions_file <- system.file("extdata", "conservation_regions.Rds", package = "mignette")
+# read in file as SpatVector
+conservation_regions <- terra::vect(regions_file)
+conservation_regions2 <- s <- sf::st_as_sf(conservation_regions)
+
+gl_winter_car<-read_sf("graspa_range_2023/graspa_prediction-area_2023.gpkg") %>% 
+  filter(season=="nonbreeding") %>% 
+  sf::st_transform(crs = 4326) %>%
+  sf::st_intersection(conservation_regions2) %>%
+  dplyr::select(Region) %>% filter(Region %in% c("Caribbean")) %>%mutate(geometry=geom) %>% dplyr::select(-geom) %>% 
+  sf::st_as_sf()
+
+gl_winter<-read_sf("graspa_range_2023/graspa_range_2023.gpkg") %>% 
+  filter(season %in% c("nonbreeding","year-round")) %>% 
+  sf::st_transform(crs = 4326) %>%
+  sf::st_intersection(conservation_regions2) %>%
+  dplyr::select(Region) %>% filter(Region %in% c("Southeastern US","Caribbean")) %>% mutate(geometry=geom) %>% dplyr::select(-geom) %>% 
+  sf::st_as_sf()
+
+terra::plot(gl_winter, col=rainbow(15))
+
+```
+
+```{r, eval=FALSE}
+single_sf <- dplyr::bind_rows(list(gl_winter,gl_winter_car,ecoregions))
+ecoregions2 <- single_sf %>% group_by(Region) %>%
+  summarise(
+    # Example of how to handle non-geometry attributes (optional)
+    # total_population = sum(population_col, na.rm = TRUE),
+    # average_value = mean(value_col, na.rm = TRUE),
+
+    # The key step to merge geometries
+    geometry = sf::st_union(geometry)
+  ) %>%
+  ungroup() %>% 
+  #filter(Region=="Atlantic Lowland Mexico"|Region=="Highland Central America"|Region=="Highland/Interior Mexico"|Region=="Lowland Central America"|Region=="Southwest Mexico"|Region=="Southeastern US"|Region=="Caribbean") %>%  
+  sf::st_as_sf()
+ggplot() +
+  geom_sf(data = ecoregions2,alpha = 0.75, aes(fill = Region)) +
+  #scale_fill_manual(values = cluster_colors) +
+  theme_bw()
+```
+
+```{r, eval=FALSE}
+nonbr_abunds<-terra::rast("graspa_abundance_seasonal_nonbreeding_mean_2023.tif") 
+nonbr_abunds_proj <- terra::project(nonbr_abunds, crs(ecoregions2))
+
+winter_abunds <- get_vector_abunds(populations = ecoregions2, abunds = nonbr_abunds_proj,pop_names=ecoregions2[[1]])
+winter_abunds %>% mutate(Region2=paste("GRSP",Population,sep="_")) %>% write.table("GRSP.winter_node_abundance.txt",row.names=F,quote=F,sep="\t")
+target.names <- unique(ecoregions2$Region)
+target.names
+```
+```{r,eval=FALSE}
+target.abund <- c(4561,41,117,341,4874,9709,1476,11041,9236) #9 conservation regions
+target.abund <- target.abund / sum(target.abund)
+target.abund
+```
+
+#Read in gentic data
+```{r, eval=FALSE}
+#read in the data 
+genetic_samples <- read_delim("mig_data.txt",
+                              delim="\t") %>% mutate(Georgia=Southeastern,MD_Admixed=0)
+
+```
+
+The genetic data have the probabilty that each individual is assigned to a specific genetic population. These data are used during the resampling process to estimate transition probabilities and the strength of MC. Below, we format the data so we can easily use it in our analysis.
+
+```{r, eval=FALSE}
+# Note that we re-order the probabilities to match the order of originNames #
+GRSP_genetics <- as.matrix(genetic_samples[,c("Georgia","Central","MD_Admixed")])
+
+```
+
+# Convert the genetic data into spatial object 
+
+```{r, eval=FALSE}
+
+targetPoints_genetic <- st_as_sf(genetic_samples[,c("Long","Lat")],
+                                  coords = c("Long","Lat"),
+                                  crs = 4326) # WGS84
+
+# Assign the data type to the spatial layer 
+
+targetPoints_genetic$Type <- "Genetics Capture"
+summary(targetPoints_genetic)
+```
+
+##Target points
+
+#Read in geolocator data 
+```{r, eval=FALSE}
+# Load in geolocator data
+geoGRSP <-read_delim("mig_data (1).txt",delim="\t")
+dim(geoGRSP)
+geoGRSP<-geoGRSP[c(-8,-13),]
+#destination I assume is wintering
+GRSP_estlocNB_sf<- st_as_sf(geoGRSP, coords = c("location-long_dest","location-lat_dest"), crs = 4326)
+GRSP_estlocNB_sf$Type <- "GL Estimated Target"
+
+#source I assume is breeding
+GRSP_caplocBR_sf<- st_as_sf(geoGRSP, coords = c("location-long_source","location-lat_source"), crs = 4326)
+GRSP_caplocBR_sf$Type <- "GL Capture"
+
+library(ggspatial)
+ggplot() +
+  geom_sf(data = genoscape,alpha = 0.75, aes(fill = Cluster)) +
+  geom_sf(data = ecoregions2,alpha = 0.75, aes(fill = Region)) +
+  geom_point(data=GRSP_caplocBR_sf,aes(x=`location-long_dest`,y=`location-lat_dest`,shape=Type)) +
+  geom_point(data=GRSP_estlocNB_sf,aes(x=`location-long_source`,y=`location-lat_source`,shape=Type)) +
+  
+  geom_sf(data=targetPoints_genetic,aes(shape=Type)) +
+  #scale_fill_manual(values = cluster_colors) +
+  theme_bw()
+```
+
+```{r, eval=FALSE}
+#GRSP_caplocBR_sf
+GRSP_estlocBR_time_track <- read_csv("Movebank_data/Vermont Center for Ecostudies Grasshopper Sparrow Migration Project-tracks.csv") %>% mutate(timestamp= as.POSIXct(as.numeric(timestamp))) %>% filter(`tag-local-identifier` %in% geoGRSP$`tag-local-identifier`)
+dim(GRSP_estlocBR_time_track)
+GRSP_estlocBR_time_track_sf<- st_as_sf(GRSP_estlocBR_time_track, coords = c("location-long","location-lat"), crs = 4326)
+GRSP_estlocBR_time_meters <- sf::st_transform(GRSP_estlocBR_time_track_sf,'ESRI:102010')
+
+unique(GRSP_estlocBR_time_track$`tag-local-identifier`)
+GRSP_caplocBR_meters <- sf::st_transform(GRSP_caplocBR_sf, 'ESRI:102010')
+
+
+# Departures #
+departs <- as.POSIXct(c("2015-09-16","2015-09-16","2015-09-16","2015-09-16","2015-09-16","2015-09-16","2015-09-16","2015-09-16","2015-09-16","2015-09-16","2015-09-16","2015-09-16","2015-09-16","2015-09-16","2015-09-16","2015-09-16","2015-09-16","2015-09-16","2015-09-16","2015-09-16","2015-09-16"))
+departs <- as.POSIXct(c("2015-09-16"))
+
+# project into meters #
+#GRSP_estlocNB_meters <- sf::st_transform(GRSP_estlocNB_sf,'ESRI:102010')
+GRSP_caplocBR_meters <- sf::st_transform(GRSP_caplocBR_sf, 'ESRI:102010')
+summary(GRSP_caplocBR_meters)
+# split birds into their own data #
+GRSPests <- split(GRSP_estlocBR_time_meters, f=GRSP_estlocBR_time_meters$`tag-local-identifier`)
+
+U349<-GRSP_estlocBR_time_track %>% filter(`tag-local-identifier`=="U349") %>% filter(timestamp< as.POSIXct("2015-09-16"))
+# Empirical estimates of bias and vcov, but on mean locations by bird
+ests2 <- mapply(x = GRSPests,
+                lats = st_coordinates(GRSP_caplocBR_meters)[,2],
+                lng = st_coordinates(GRSP_caplocBR_meters)[,1],
+                z = departs,
+                FUN = function(x,lats,lng,z){
+                  # keep only data from deployment until departure from breeding #
+                  newdata <- x[x$timestamp< z ,]
+
+                  # calculate the difference in meters from estimated location
+                  # to actual capture location
+                  long <- mean(st_coordinates(newdata)[,1]) - lng
+                  lat <- mean(st_coordinates(newdata)[,2]) - lats
+
+                  return(c(difflong = abs(long), #CH added the absolute here (may not be necessary)
+                                    difflat = abs(lat)))}, #CH added the absolute here (may not be necessary)
+
+               SIMPLIFY = TRUE)
+
+(geoBiasGRSP <- apply(ests2, 1, mean)) #Bias
+#  difflong   difflat from capture on breeding group to estimated on nonbreeding
+# 150450.1 1562835.6 
+#with just the breeders to estimated on breeding ground before departure on 9-15-2015
+#29742.19 110640.40
+apply(ests2, 1, var) #Variances
+apply(ests2, 1, sd)
+
+(geoVCovGRSP <- abs(cov(t(ests2)))) #CH added the absolute here (may not be necessary)
+```
+
+The following code creates objects that are needed and/or helpful when using the estStrength or estTransition functions.
+
+## Set up input for running in estTransition
+```{r, eval=FALSE}
+# Number of geolocator birds 
+nGL <- nrow(geoGRSP)
+
+# We have 0 birds with telemetry data
+nTelemetry <- 0
+
+# How many birds have raster data (isotopes; for this example, none)
+nRaster <- 0
+
+# How many birds have probability data (genetics)
+nProb <- nrow(GRSP_genetics)
+
+# Total number of animals 
+nAnimals <- nGL + nTelemetry + nRaster + nProb
+
+# Set up a vector of TRUE/FALSE indicating if the individual 
+# has geolocator data 
+isGLGRSP <- rep(c(TRUE, FALSE), c(nGL, nTelemetry + nRaster + nProb))
+
+# Vector indicating whether an individual has telemetry data 
+isTelemetryGRSP <- rep(FALSE, nAnimals)
+
+# Vector indicating whether an individual has raster assignment data 
+isRasterGRSP <- rep(FALSE, nAnimals)
+
+# Vector indicating whether an individual has probability data 
+isProbGRSP<- rep(c(FALSE, TRUE), c(nGL + nTelemetry + nRaster, nProb))
+```
+
+# combine all the target locations into a single object 
+# NOTE - we reorder the columns to match between the data sets
+```{r, eval=FALSE}
+targetPointsGRSP <- rbind(GRSP_estlocNB_sf[,c("Type","geometry")],
+                          targetPoints_genetic[,c("Type","geometry")])
+
+# Transform (re-project the data) into Equidistant conic projection
+targetPointsGRSP2<- st_transform(targetPointsGRSP, "ESRI:102010")
+
+# A vector indicating where the birds were captured 
+
+capturedGRSP <- rep(c("origin", "target"), c(nGL, nTelemetry + nRaster + nProb))
+
+```
+
+```{r, eval=FALSE}
+originPointsGRSP <- GRSP_caplocBR_meters
+summary(originPointsGRSP)
+
+
+# Transform (re-project) data into Equidistant conic projection 
+targetSitesGRSP <- st_transform(ecoregions2, "ESRI:102010")
+
+
+# Create a vector of the target assignments of the input data
+targetAssignment <- suppressMessages(unclass(sf::st_intersects(x = targetPointsGRSP2,
+                                                               y = targetSitesGRSP,
+                                                               sparse = TRUE)))
+
+# Set any target assignment that results in 0 to NA
+targetAssignment[lengths(targetAssignment)==0] <- NA
+
+# convert from a list to an array #
+targetAssignment <- array(unlist(targetAssignment))
+
+# If the assignment is NA - assign to the nearest targetSite
+targetAssignment[is.na(targetAssignment)] <- sf::st_nearest_feature(x = targetPointsGRSP2[is.na(targetAssignment),], y = targetSitesGRSP)
+
+```
+
+
+```{r, eval=FALSE}
+# Transform (re-project) data into Equidistant conic projection 
+originSitesGRSP<-genoscape %>% dplyr::select(-CU)
+originSitesGRSP <- st_transform(originSitesGRSP, "ESRI:102010")
+
+```
+
+```{r, eval=FALSE}
+## Run analysis for psi
+summary(targetPointsGRSP2)
+library(ggspatial)
+ggplot() +
+  #geom_sf(data = originSitesGRSP,alpha = 0.75, aes(fill = Cluster)) +
+  geom_sf(data = targetSitesGRSP,alpha = 0.75, aes(fill = Region)) +
+  #geom_sf(data=GRSP_caplocBR_meters,aes(shape=Type)) +
+  #geom_sf(data=GRSP_estlocNB_meters,aes(shape=Type))+
+  geom_sf(data=targetPointsGRSP2,aes(shape=Type)) +
+  #geom_point(data=genetic_samples,aes(x=Long,y=Lat)) +
+  #scale_fill_manual(values = cluster_colors) +
+  theme_bw()
+```
+
+```{r, eval=FALSE}
+GRSP_caplocBR_sf$Type
+st_crs(targetPointsGRSP2) <- st_crs(originSitesGRSP) <- st_crs(targetSitesGRSP)
+
+test<-sf::st_intersects(x = GRSP_caplocBR_meters, y = originSitesGRSP,  sparse = TRUE)
+
+summary(test)
+test2<-sf::st_intersects(x = targetPointsGRSP2, y = targetSitesGRSP,                                                              sparse = TRUE)
+
+psiGRSP <- estTransition(originSites = originSitesGRSP,
+                                     targetSites = targetSitesGRSP,
+                                     originPoints = GRSP_caplocBR_meters,
+                                     targetPoints = targetPointsGRSP2,
+                                     originAssignment = GRSP_genetics,
+                                     originNames = origin.names,
+                                     targetNames = target.names,
+                                     nSamples = 100, # Set low for demonstration speed
+                                     isGL = isGLGRSP,
+                                     isTelemetry = isTelemetryGRSP,
+                                     isRaster = isRasterGRSP,
+                                     isProb = isProbGRSP,
+                                     captured = capturedGRSP,
+                                     geoBias = geoBiasGRSP,
+                                     geoVCov = geoVCovGRSP,
+                                     maxTries = 100,
+                                     resampleProjection = st_crs(originSitesGRSP),
+                                     nSim = 10,
+                                     verbose = 2, 
+                                     dataOverlapSetting = "none",
+                                     targetRelAbund = target.abund)
+
+#nSim = 10,
+#                                     maxTries = 400,
+#                                     resampleProjection = st_crs(originSitesGRSP),
+
+```
+
+```{r}
+# saveRDS(psiGRSP,"GRSP.MigConn.Genetics_Geolocator21.psi.maxtries100.nSim10.RDS")
+psiGRSP <- readRDS("../../data/GRSP.MigConn.Genetics_Geolocator21.psi.maxtries100.nSim10.RDS")
+
+# pdf("GRSP.estTrans_plot.predCaribbean.ind157.maxtries100.nSim10.pdf")
+# par(mar = c(2,3,0,0))
+# plot(psiGRSP, legend = "top", cex = 0.2)
+# dev.off()
+```
+
+```{r}
+library(tidyverse)
+library(mignette)
+library(ggalluvial)
+cluster_colors <-  c(
+  Central = "#007d88", #F0E442yellow, Louisiana
+  Southeastern = "#DDAA33", #orange, BIBE
+  `Northeastern Admixed` = colorjam::blend_colors(c("#DDAA33", "#007d88")) #cyan blue, east
+  )  
+
+brnode_names <- c("Central", "Georgia", "MD_Admixed")
+nbnode_names <- c("SCUS", "WSMP", "WD", "ESM", "SWM","HCA","ALM","SEUS","CAR")
+
+grsp_conn_df<- psiGRSP$psi$mean %>% 
+  as.data.frame() %>% 
+  rename(SWM=`Southwest Mexico`, ESM=`Eastern Sierra Madre`, WD=`Warm Deserts`, ALM=`Atlantic Lowland Mexico`, HCA=`Highland Central America`, SEUS=`Southeastern US`, CAR=Caribbean, WSMP=`Western Sierra Madre Piedmont`,SCUS=`Southcentral US`) %>%
+  as_tibble(rownames = "Breeding") %>%
+  dplyr::select(SCUS,WSMP,WD,ESM,SWM,HCA,ALM,SEUS,CAR)
+
+grsp_conn_df3<- psiGRSP$psi$mean %>% 
+  as.data.frame() %>% 
+  rename(SWM=`Southwest Mexico`, ESM=`Eastern Sierra Madre`, WD=`Warm Deserts`, ALM=`Atlantic Lowland Mexico`, HCA=`Highland Central America`, SEUS=`Southeastern US`, CAR=Caribbean, WSMP=`Western Sierra Madre Piedmont`,SCUS=`Southcentral US`) %>%
+  as_tibble(rownames = "Breeding") %>%
+  dplyr::select(Breeding,SCUS,WSMP,WD,ESM,SWM,HCA,ALM,SEUS,CAR)
+```
+
+```{r}
+##Get abundance of Origin 
+#Central, Georgia, MD_Admixed
+br_abunds<-terra::rast("../../data/graspa_abundance_seasonal_breeding_mean_2023.tif") 
+br_abunds_proj <- terra::project(br_abunds, crs(genoscape))
+
+br_abunds <- get_vector_abunds(populations = genoscape, abunds = br_abunds_proj,pop_names=genoscape[[3]])
+br_abunds
+
+```
+```{r}
+Breeding<-c("Georgia","Central", "MD_Admixed")
+#actual abundance
+origin.abund <- br_abunds$Relative_abundance
+#reduce Central abundance for plotting purposes, 25% of it's global abundance
+origin.abund[2] <- origin.abund[2]*.1
+origin.abund <- origin.abund / sum(origin.abund)
+d<-as.data.frame(origin.abund)
+d2<-cbind(Breeding,d)
+
+grsp_conn_df_abun<-grsp_conn_df %>%
+  mutate_all(.,function(col){d2$origin.abund*col})
+grsp_conn_df4<-cbind(d2,grsp_conn_df_abun) %>% dplyr::select(-origin.abund)
+grsp_conn_df4 %>% summarise(sum=SCUS,WSMP,WD,ESM,SWM,HCA,ALM,SEUS,CAR) %>% sum()
+row.sum <-apply(grsp_conn_df4[1:3,2:10],1,sum)
+col.sum <-apply(grsp_conn_df4[1:3,2:10],2,sum)
+
+grsp_conn_df_abun <- grsp_conn_df4 %>% 
+  pivot_longer(cols = SCUS:CAR, names_to = "Nonbreeding", values_to = "Connectivity") %>%
+  mutate(Connectivity = ifelse(Connectivity < 0.0001, 0, Connectivity)) %>%
+  mutate(Breeding = factor(Breeding, levels = rev(brnode_names)),
+         Nonbreeding = factor(Nonbreeding, levels = rev(nbnode_names)))
+
+
+grsp_conn_df_abun <- as.data.table(grsp_conn_df_abun)
+grsp_conn_df_abun[Breeding == "Georgia", Breeding := "Southeastern"]
+grsp_lodes <- to_lodes_form(as.data.frame(grsp_conn_df_abun),
+                            axes = 1:2,
+                            id = "Con")
+grsp_lodes <- as.data.table(grsp_lodes)
+mgrsp_lodes <- merge(grsp_lodes[x == "Breeding",], grsp_lodes[x == "Nonbreeding",], by = "Con")
+mgrsp_lodes[,color := stratum.x]
+grsp_lodes <- merge(grsp_lodes, mgrsp_lodes[,.(Con, color)], by = "Con")
+
+pop_colors <- as.data.frame(matrix(c("Atlantic Lowland Mexico", "#CC6677", "ALM",
+                                     "Eastern Sierra Madre", "#332288", "ESM",
+                                     "Highland Central America", "#DDCC77", "HCA",
+                                     "Southcentral US", "#117733", "SCUS",
+                                     "Southwest Mexico", "#88CCEE", "SWM",
+                                     "Warm Deserts", "#882255", "WD",
+                                     "Western Sierra Madre Piedmont", "#44AA99", "WSMP",
+                                     "Southeastern US", "#999933", "SEUS",
+                                     "Carribean", "#AA4499", "CAR"), byrow = TRUE, ncol = 3))
+
+pop_colors_vec <- pop_colors[,2]
+names(pop_colors_vec) <- pop_colors[,3]
+grsp_lodes[stratum == "MD_Admixed", stratum := "Northeastern Admixed"]
+grsp_lodes[,stratum := factor(stratum, levels = unique(c("Northeastern Admixed", levels(stratum)[-1])))]
+grsp_lodes[color == "MD_Admixed",color := "Northeastern Admixed"]
+
+g.alluvial <- ggplot(grsp_lodes,
+       aes(x = x, y = Connectivity, stratum = stratum, fill = color, label = stratum,
+           alluvium = Con)) +
+  geom_alluvium(width = 1/12, show.legend = FALSE) +
+  scale_fill_manual(values = c(cluster_colors, pop_colors_vec), 
+                    labels = c(names(cluster_colors),pop_colors[,1]),
+                    breaks = names(c(cluster_colors, pop_colors_vec))) +
+  geom_stratum(alpha = 0.8, width = 1/12, aes(fill = stratum)) +
+  # geom_text(stat = "stratum", aes(label = after_stat(stratum))) +
+  ggrepel::geom_label_repel(
+    aes(label = ifelse(x == "Breeding", as.character(stratum), NA)),
+    stat = "stratum", size = 3, direction = "y", nudge_x = .25, fill = "white",
+  ) +
+  ggrepel::geom_label_repel(
+    aes(label = ifelse(x != "Breeding", as.character(stratum), NA)),
+    stat = "stratum", size = 3, force = 15, xlim = .75, fill = "white",
+  ) +
+  scale_x_discrete(limits=rev) +
+  coord_flip() +
+  theme_void() +
+  theme(plot.background = element_rect(fill = "white")) +
+  theme(aspect.ratio = 1)
+
+g.alluvial
+```
+
+
+
+# If you do not adjust the the transition probaiblities by breeding node abundance
+```{r}
+grsp_conn_df_no_abd <-psiGRSP$psi$mean %>% 
+  as.data.frame() %>% 
+  rename(SWM=`Southwest Mexico`, ESM=`Eastern Sierra Madre`, WD=`Warm Deserts`, ALM=`Atlantic Lowland Mexico`, HCA=`Highland Central America`, SEUS=`Southeastern US`, CAR=Caribbean, WSMP=`Western Sierra Madre Piedmont`,SCUS=`Southcentral US`) %>%
+  as_tibble(rownames = "Breeding") %>%
+  dplyr::select(Breeding,SCUS,WSMP,WD,ESM,SWM,HCA,ALM,SEUS,CAR) %>% 
+  pivot_longer(cols = SCUS:CAR, names_to = "Nonbreeding", values_to = "Connectivity") %>%
+  mutate(Connectivity = ifelse(Connectivity < 0.001, 0, Connectivity)) %>%
+  mutate(Breeding = factor(Breeding, levels = rev(brnode_names)),
+         Nonbreeding = factor(Nonbreeding, levels = rev(nbnode_names)))
+
+grsp_conn_df_no_abd <- as.data.table(grsp_conn_df_no_abd)
+grsp_conn_df_no_abd[Breeding == "Georgia", Breeding := "Southeastern"]
+grsp_lodes <- to_lodes_form(as.data.frame(grsp_conn_df_no_abd),
+                            axes = 1:2,
+                            id = "Con")
+grsp_lodes <- as.data.table(grsp_lodes)
+mgrsp_lodes <- merge(grsp_lodes[x == "Breeding",], grsp_lodes[x == "Nonbreeding",], by = "Con")
+mgrsp_lodes[,color := stratum.x]
+grsp_lodes <- merge(grsp_lodes, mgrsp_lodes[,.(Con, color)], by = "Con")
+grsp_lodes[stratum == "MD_Admixed", stratum := "Northeastern Admixed"]
+grsp_lodes[,stratum := factor(stratum, levels = unique(c("Northeastern Admixed", levels(stratum)[-1])))]
+grsp_lodes[color == "MD_Admixed",color := "Northeastern Admixed"]
+
+pop_colors$label_name <- paste0(pop_colors[,1], " (", pop_colors[,3], ")")
+
+g.alluvial_no_weight <- ggplot(grsp_lodes,
+       aes(x = x, y = Connectivity, stratum = stratum, fill = color, label = stratum,
+           alluvium = Con)) +
+  geom_alluvium(width = 1/12, show.legend = FALSE) +
+  scale_fill_manual(values = c(cluster_colors, pop_colors_vec), 
+                    labels = c(names(cluster_colors),pop_colors$label_name),
+                    breaks = names(c(cluster_colors, pop_colors_vec)), name = "Region") +
+  geom_stratum(alpha = 0.8, width = 1/12, aes(fill = stratum)) +
+  # geom_text(stat = "stratum", aes(label = after_stat(stratum))) +
+  ggrepel::geom_label_repel(
+    aes(label = ifelse(x == "Breeding", as.character(stratum), NA)),
+    stat = "stratum", size = 3, direction = "y", nudge_x = .25, fill = "white",
+  ) +
+  ggrepel::geom_label_repel(
+    aes(label = ifelse(x != "Breeding", as.character(stratum), NA)),
+    stat = "stratum", size = 3, force = 20, xlim = .75, fill = "white",
+  ) +
+  scale_x_discrete(limits=rev) +
+  coord_flip() +
+  theme_void() +
+  theme(plot.background = element_rect(fill = "white")) +
+  theme(aspect.ratio = 1)
+
+g.alluvial_no_weight
+```
+
+# combine
+```{r}
+library(cowplot); library(gridExtra)
+set.seed(11)
+pf <- grid.arrange(g.alluvial + guides(fill = "none") + theme_nothing() + ggtitle("Abundance Scaled"),
+             g.alluvial_no_weight + guides(fill = "none")+ theme_nothing()+ ggtitle("Abundance Unscaled"),
+             ncol = 1)
+pf <- grid.arrange(pf, ggpubr::get_legend(g.alluvial_no_weight), widths = c(1.5, .4), nrow = 1)
+ggsave("../../paper/Figures/alluvial.pdf", pf, width = 12.5, height = 6)
+
+# save into an RDS to read into the Figure 1 script
+saveRDS(pf, "../../data/alluvial.RDS")
+```
+

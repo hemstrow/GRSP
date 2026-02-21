@@ -1,0 +1,19 @@
+PCAngsd v1.35
+Time: 10/07/2025 15:19:14
+Directory: /mnt/c/Users/hemst/Documents/GitHub/GRASS/scripts/second_run
+Options:
+	--plink ../../data/second_run/plink_all
+	--n_eig 1
+	--threads 4
+	--out ../../results/pcangsd/second_run/pcangsd_k2
+	--admix
+
+Loaded 659677 sites and 138 individuals.
+Number of sites after MAF filtering (0.05): 634529
+
+PCAngsd converged in 5 iterations using 1 eigenvectors.
+Saved covariance matrix as ../../results/pcangsd/second_run/pcangsd_k2.cov
+Saved admixture proportions as ../../results/pcangsd/second_run/pcangsd_k2.admix.2.Q
+Saved ancestral allele frequencies proportions as ../../results/pcangsd/second_run/pcangsd_k2.admix.2.P
+
+Total elapsed time: 0m11s

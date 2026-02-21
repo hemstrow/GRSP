@@ -1,0 +1,776 @@
+---
+title: "Figure2"
+output: html_document
+date: "2025-10-09"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(data.table); library(sf); library(ggplot2); library(spatstat); library(cowplot)
+library(snpR)
+source("../genoscape_func.R")
+
+pop_colors <- khroma::color("muted")(7)
+```
+
+# Pull in WGS assign info and run OriGen on anything assigned to the western group
+
+## pull in WGS assign
+This was run on *all* SNPs, not just adaptive markers. See script `filter_for_WGSassign.R` which preps WGSassign and mentions how to run.
+```{r}
+# pull in metadata
+meta_wgsassign <- fread("../../data/metadata/second_round_meta.txt")
+header <- readLines("../../data/metadata/assignment_all_samps_header.txt")
+header <- strsplit(header, "\t")
+header <- unlist(header)
+header <- header[-c(1:9)]
+
+
+metas <- data.table(vcf = header)
+metas <- merge(metas, meta_wgsassign, by.x = "vcf", by.y = "sample", sort = FALSE)
+
+
+metas[,class := ifelse(metas$breeding_call == "nonbreeding", "UNK",
+                       ifelse(metas$State == "FL", "FL",
+                              ifelse(metas$State == "GA", "GA",
+                                     "WE")))]
+
+metas$samp_num <- 0:(nrow(metas) - 1)
+metas <- metas[-which(breeding_call == "KY_old_unsure"),]
+
+unk_samples <- metas[which(class == "UNK"),]
+unk_samples[,Ind := paste0("Ind", samp_num)]
+
+# read the results for each parition
+LF <- list.files("../../results/GRSP/WGSassign/unknowns/", "pop_like", full.names = TRUE)
+LFl <- vector("list", length(LF))
+for(i in 1:length(LFl)){
+  LFl[[i]] <- fread(LF[i], header = FALSE)
+  names_file <- gsub("unknown_assignments\\.pop_like", "breeders_af.pop_names", LF[i])
+  colnames(LFl[[i]]) <- fread(names_file, header = FALSE)[[1]]
+  LFl[[i]] <- cbind(unk_samples, LFl[[i]])
+  LFl[[i]][,partition := gsub(".+inds_", "", gsub("_unknown_assignments.+", "", LF[i]))]
+}
+LFl <- rbindlist(LFl)
+
+LFl <- melt(LFl[,.(vcf, Lat, Long, FL, GA, WE, State, partition)], 
+            id.vars = c("vcf", "Lat", "Long", "State", "partition"), 
+            value.name = "AssignedLike",
+            variable.name = "AssignedPop")
+
+LFl <- LFl[,AssignedProb := round(exp(AssignedLike - max(AssignedLike)) / sum(exp(AssignedLike - max(AssignedLike))),2 ),
+           by = c("vcf", "partition")]
+
+LFsum <- LFl[,list(prop_assigned = sum(AssignedProb)/length(unique(LFl$partition))),
+             by = .(vcf, State, Lat, Long, AssignedPop)]
+
+LFsumd <- dcast(LFsum,  vcf + State + Lat + Long ~ AssignedPop, value.var = "prop_assigned")
+LFsum <- LFsum[-which(LFsum$prop_assigned == 0),]
+
+```
+
+Nearly everything assigned to the western cluster. Run OriGen to see where in that cluster--can and probably should also do the GA sample as well, and keep GA/FL in the OriGen run.
+
+## Run OriGen
+Prep
+```{r,eval=FALSE}
+background <- rnaturalearth::ne_states(country = c("United States of America", "Canada", "Mexico", "Guatemala", "Panama", "Belize", "Nicaragua", "Costa Rica", "Honduras", "El Salvador"), returnclass = 'sf')
+# unknowns -- work point
+d_unk <- read_vcf("../../results/GRSP/WGSassign/unknowns/pass-maf-0_assignment_SNPs_concat.vcf")
+fmeta <- fread("../../data/metadata/second_round_meta.txt")
+fmeta <- fmeta[match(sample.meta(d_unk)$sampID, sample),]
+sample.meta(d_unk) <- as.data.frame(fmeta[,.(sample, State, sg, Long, Lat, breeding_call)])
+d_unk <- d_unk[,-c(grep("KY_old_unsure", sample.meta(d_unk)$breeding_call), # remove the dup KY samples
+                   which(sample.meta(d_unk)$State == "FL"), # remove Florida -- WGSassign
+                   which(is.na(sample.meta(d_unk)$Lat)))] # remove sample with no location info
+sample.meta(d_unk)$breeding_call <- ifelse(sample.meta(d_unk)$breeding_call == "nonbreeding",
+                                           "nonbreeding", "breeding")
+sample.meta(d_unk)$sg <- NULL
+sgs <- group_points(sample.meta(d_unk), 5e4, crs = sf::st_crs(background), by = "breeding_call")
+sgs$full$group <- gsub("\\.", "_", sgs$full$group)
+sgs$simplified$group <- gsub("\\.", "_", sgs$simplified$group)
+large_sgs <- sgs$simplified[which(sgs$simplified$n >= 5),]
+sample.meta(d_unk)$sg <- sgs$full$group[match(sample.meta(d_unk)$sample, sgs$full$sample)]
+# rm_samps <- which(sample.meta(d_unk)$breeding_call == "breeding" &
+#                     !sample.meta(d_unk)$sg %in% large_sgs$group)
+# d_unk <- d_unk[,-rm_samps]
+snp.meta(d_unk)$CHROM <- gsub("\\.", "_", snp.meta(d_unk)$CHROM)
+
+save.image("../../results/GRSP/WGSassign/unknowns/all_snps_env.Rdata")
+```
+
+Read in the results of the previous chunk, since it takes a while.
+```{r}
+load("../../results/GRSP/WGSassign/unknowns/all_snps_env.Rdata")
+```
+
+Run ten times on 10 sets of 10k loci
+
+```{r, eval=FALSE}
+# Prepare plink inputs and location info
+nloc <- 10000
+k <- 10
+
+all_ori_res <- vector("list", k)
+for(i in 1:k){
+  set.seed(12312 + i)
+  tsnps <- sample(nrow(d_unk), nloc)
+  
+  owd <- getwd()
+  dir.create(paste0("../../results/GRSP/WGSassign/unknowns/Ori_all_run_", i))
+  setwd(paste0("../../results/GRSP/WGSassign/unknowns/Ori_all_run_", i))
+  
+  format_snps(d_unk[tsnps,-grep("nonbreeding", sample.meta(d_unk)$breeding_call)], "plink", 
+              outfile = "ori_plink_all", chr = "CHROM")
+  format_snps(d_unk[tsnps,grep("nonbreeding", sample.meta(d_unk)$breeding_call)], "plink", 
+              outfile = "ori_unk_plink_all", chr = "CHROM")
+  locations <- sample.meta(d_unk[,-grep("nonbreeding", sample.meta(d_unk)$breeding_call)])[,c("sample", "breeding_call", "State", "sg")]
+  locations <- merge(locations, sgs$simplified, by.x = "sg", by.y = "group", sort = FALSE, all.x = TRUE)
+  locations <- locations[,c("sg", "sample.x", "State.x", "Long", "Lat")]
+  colnames(locations) <- gsub("\\.x", "", colnames(locations))
+  colnames(locations)[4:5] <- c("longitude", "latitude")
+  fwrite(locations, "ori_loc_all.txt", sep = "\t", col.names = TRUE)
+  
+  # run OriGen
+  Ori_d <- ConvertUnknownPEDData_fix("ori_plink_all", "ori_loc_all.txt", "ori_unk_plink_all")
+
+  tor_out <- OriGen::FitOriGenModelFindUnknowns(DataArray = Ori_d$DataArray, 
+                                        SampleCoordinates = Ori_d$SampleCoordinates,
+                                        UnknownData = Ori_d$UnknownData)
+  
+  # clean up the output into something nicely plottable
+  tor_res <- vector("list", dim(tor_out$UnknownGrids)[3])
+  for(j in 1:length(tor_res)){
+    tgrid <- as.data.table(tor_out$UnknownGrids[,,j])
+    tgrid$Long <- 1:nrow(tgrid)
+    tgrid <- melt(tgrid, id.vars = "Long", value.name = "Prob", variable.name = "Lat")
+    tgrid[,Lat := as.numeric(gsub("V", "", Lat))]
+    tgrid[,ind := j]
+    tor_res[[j]] <- tgrid
+  }
+  tor_res <- rbindlist(tor_res)
+  tor_res[,Assigned_Long := tor_out$GridCoordinates[1,Long]]
+  tor_res[,Assigned_Lat := tor_out$GridCoordinates[2,Lat]]
+  tor_res$Lat <- tor_res$Long <- NULL
+  fam <- fread("ori_unk_plink_all.fam", header = FALSE)
+  tor_res[,sample := fam$V2[ind]]
+  tor_res <- merge(tor_res, sample.meta(d_unk), by = "sample", all.x = TRUE) # add metadata
+  tor_res[,iter := i]
+  
+  all_ori_res[[i]] <- tor_res
+  setwd(owd)
+}
+
+
+all_ori_res <- rbindlist(all_ori_res)
+saveRDS(all_ori_res, "../../results/GRSP/WGSassign/unknowns/all_ori_res.RDS")
+```
+
+Read in the OriRes above
+
+```{r}
+all_ori_res <- readRDS("../../results/GRSP/WGSassign/unknowns/all_ori_res.RDS")
+```
+
+
+Summarize across runs by summing probabilities.
+```{r}
+# sum and scale probs across individuals
+all_ori_res <- all_ori_res[-which(sample == "24N12035"),] # georiga assigned sample
+tres_sum <-  all_ori_res[,list(Probsum = sum(Prob),
+                         sd = sd(Prob)), by = .(Assigned_Long, Assigned_Lat,
+                                                sample, State, Long, Lat)]
+tres_sum[,Probsum_prop := Probsum/sum(Probsum), by = sample]
+
+ggplot(tres_sum[sample == "24N03210" & Probsum >= 1e-4,]) +
+  geom_sf(data = background) +
+  geom_tile(aes(x = Assigned_Long, y = Assigned_Lat, fill = Probsum)) +
+  khroma::scale_fill_batlow()+
+    geom_sf(data = background, alpha = .8,, fill = NA) +
+  coord_sf(xlim = c(-140, -65), ylim = c(23, 60))
+
+```
+
+Next, figure which ecoregions individuals belong to
+```{r}
+regions_file <- system.file("extdata", "conservation_regions.Rds", package = "mignette")
+regions_fine <- sf::st_read("../../data/environmental_rasters/na_cec_eco_l2/NA_CEC_Eco_Level2.shp")
+regions <- terra::vect(regions_file)
+regions <- sf::st_as_sf(regions)
+
+inds <- sample.meta(d_unk)
+inds <- inds[which(inds$breeding_call == "nonbreeding"),]
+sf_use_s2(FALSE)
+inds <- sf::st_as_sf(inds, coords = c("Long", "Lat"))
+sf::st_crs(inds) <- sf::st_crs(background)
+regions <- sf::st_transform(regions, sf::st_crs(background))
+intersect <- sf::st_intersection(inds, regions)
+
+
+inds$Region <- intersect$Region[match(inds$sample, intersect$sample)]
+tres_sum$Region <- intersect$Region[match(tres_sum$sample, intersect$sample)]
+
+regions_fine <- st_transform(regions_fine, st_crs(background))
+intersect_HIM <- st_intersection(inds[inds$Region == "Highland/Interior Mexico",], regions_fine)
+
+intersect_HIM_regions <- st_intersection(regions[regions$Region == "Highland/Interior Mexico",],
+                                         regions_fine)
+sf_use_s2(TRUE)
+
+intersect_HIM$NA_L2NAME <- tools::toTitleCase(tolower(intersect_HIM$NA_L2NAME))
+intersect_HIM_regions$Region <- tools::toTitleCase(tolower(intersect_HIM_regions$NA_L2NAME))
+
+
+inds$Region[inds$Region == "Highland/Interior Mexico"] <- intersect_HIM$NA_L2NAME[match(inds[inds$Region == "Highland/Interior Mexico",]$sample, intersect_HIM$sample)]
+tres_sum$Region[tres_sum$Region == "Highland/Interior Mexico"] <- intersect_HIM$NA_L2NAME[match(tres_sum[tres_sum$Region == "Highland/Interior Mexico",]$sample, intersect_HIM$sample)]
+
+```
+Calculate assignment centroids for each individual, with another column storing confidences which correspond to average distances of assignment coords to assignment centroids weighted by likelihood. Closer together, more likely assignments will result in smaller values (higher confidence). We exclude anything below 1% probability first. 
+
+```{r}
+# weighted centroids of destinations
+centroids <- sf::st_as_sf(tres_sum, coords = c("Assigned_Long", "Assigned_Lat"))
+sf::st_crs(centroids) <- sf::st_crs(background)
+centroids <- centr::median_center(sf::st_transform(centroids, "ESRI:102003"), "sample", "Probsum")
+centroids <- sf::st_transform(centroids, sf::st_crs(background))
+centroids <- merge(centroids, 
+                   cbind(as.data.frame(inds)[,c("sample", "Region", "State")],
+                         sf::st_coordinates(inds)), 
+                   by = "sample")
+colnames(centroids)[which(colnames(centroids) %in% c("X", "Y"))] <- c("Long", "Lat")
+centroids <- cbind(centroids, sf::st_coordinates(centroids))
+
+# SD for points (weighted mean between centroid and different coords)
+uinds <- unique(tres_sum$sample)
+or_res_sf <- sf::st_as_sf(tres_sum, coords = c("Assigned_Long", "Assigned_Lat"))
+sf::st_crs(or_res_sf) <- sf::st_crs(centroids)
+centroids$dvar <- NA
+for(i in 1:length(uinds)){
+  distances <- sf::st_distance(centroids[centroids$sample == uinds[i],],
+                               or_res_sf[or_res_sf$sample == uinds[i] &
+                                           or_res_sf$Probsum >= 0.01,])
+  centroids$dvar[centroids$sample == uinds[i]] <- 
+    weighted.mean(unlist(distances), or_res_sf[or_res_sf$sample == uinds[i] &
+                                                 or_res_sf$Probsum >= 0.01,]$Probsum)
+}
+
+```
+
+Create densities for centroids, weighted by their assignment confidence. We also add the one sample assigned to the SE conservation unit back in so that it is factored into the density plots.
+
+```{r}
+tres_sum[,ind := as.numeric(as.factor(sample))]
+range <- sf::st_read("../../data/graspa_range_2022/graspa_range_2022.gpkg")
+range <- range[range$season == "breeding",]
+# clip range to NA
+range <- sf::st_crop(range, c(xmin = -140, xmax = -70, ymin = 25, ymax = 60))
+
+
+dplot_region <- function(x, region, range, inds, region_sf, weight = TRUE, point_col = alpha("blue", .5),
+                         connections = TRUE){
+  print(region)
+  # get density
+  td <- x[x$Region == region,]
+  td <- sf::st_transform(td, "+proj=eqc")
+  tcrs <- sf::st_crs(td)
+  newbbox <- sf::st_bbox(sf::st_transform(range, "+proj=eqc"))
+  newbbox <- newbbox + newbbox*c(0, 0, 0, .2)
+  td <- as.ppp(td)
+  td <- ppp(td$x, td$y, window = owin(xrange = newbbox[c(1, 3)],
+                                      yrange = newbbox[c(2, 4)]))
+  if(weight & nrow(x[x$Region == region,]) > 1){
+    weights <- scales::rescale(scale(x[x$Region == region,]$dvar)*-1, to = c(0, 1)) # make sure to flip the confidnece score so that lower = better.
+    
+    td <- density(td, weights = weights)
+  }
+  else{
+    td <- density(td)
+  }
+  
+  
+  # re-transform
+  Longs <- td$xcol
+  Lats <- td$yrow
+  td <- cbind(Lat = Lats, as.data.table(td$v))
+  colnames(td)[-1] <- Longs
+  td <- melt(td, id.vars = "Lat", variable.name = "Long", value.name = "density", variable.factor = FALSE)
+  td$Long <- as.numeric(td$Long)
+  td <- sf::st_as_sf(td, coords = c("Long", "Lat"))
+  sf::st_crs(td) <- tcrs
+  td <- sf::st_transform(td, sf::st_crs(range))
+  tdp <- sf::st_intersection(td, range)
+  tdp <- cbind(density = tdp$density, as.data.table(sf::st_coordinates(tdp)))
+  
+  
+  # backing layers
+  bgp <- sf::st_intersection(background, range)
+  tregion <- region_sf[region_sf$Region == region,]
+  tregion <- st_difference(tregion, st_union(range))
+  # has_samps <- as.logical(unlist(lapply(sf::st_intersects(tregion, inds[inds$Region == region,]), length)))
+  # tregion <- tregion[has_samps,]
+  
+  # plot
+  p <- ggplot() +
+    geom_sf(data = background, fill = NA, color = alpha("darkgrey", .8)) +
+    geom_tile(data = tdp, aes(fill = density, x = X, y = Y, color = density)) +
+    geom_sf(data = range, fill = NA, color = alpha("grey", .5)) +
+    geom_sf(data = bgp, fill = NA, color = alpha("black", .03)) +
+    geom_sf(data = tregion, fill = alpha("grey", .8), color = alpha("black", .4)) +
+    geom_sf(data = inds[inds$Region == region,], color = point_col, size = 2) +
+    geom_sf(data = x[x$Region == region,], aes(alpha = dvar), 
+            color = "black", 
+            show.legend = FALSE, shape = 1)
+  
+  if(connections){
+    xcord <- cbind(x, sf::st_coordinates(x))
+    p <- p + 
+      ggspatial::geom_spatial_segment(data = xcord[xcord$Region == region,],
+                                      aes(x = Long, y = Lat,
+                                          xend = X, yend = Y,
+                                          alpha = dvar), color = "black",
+                                      crs = sf::st_crs(x))
+  }
+  
+  p <- p +
+    scale_alpha(range = c(1, 0.1)) +
+    khroma::scale_fill_batlowW(reverse = TRUE) +
+    khroma::scale_color_batlowW(reverse = TRUE) +
+    coord_sf(xlim = c(-140, -65), ylim = c(10, 60)) +
+    theme_bw() +
+    theme(axis.text.x = element_text(angle = 90, vjust = .5, size = 4),
+          axis.text.y = element_text(size = 5),
+          axis.title.x = element_text(size = 7),
+          axis.title.y = element_text(size = 7),
+          legend.text = element_text(size = 5),
+          legend.title = element_text(size = 7)
+          ) +
+    ylab("Latitude") +
+    xlab("Longitude") +
+    ggtitle(region) +
+    guides(fill = guide_colorbar(title = "Density"), color = guide_colorbar(title = "Density"))
+  return(list(p = p, segments = xcord[xcord$Region == region,], density = tdp,
+              nonbreeders = inds[inds$Region == region,],
+              assignments = x[x$Region == region,],
+              region = tregion))
+}
+
+# guatemala <- background[which(background$name == "Guatemala"),]
+# regions_w_guatemala <- regions[,c("NA_L2NAME")]
+# colnames(regions_w_guatemala)[1] <- "name"
+# regions_w_guatemala <- rbind(regions_w_guatemala, guatemala[,c("name")])
+
+# add the one GA assigned sample in
+## centroids
+GAsamp <- LFsumd[which(LFsumd$GA == 1),]
+GAsamp <- st_as_sf(GAsamp, coords = c("Long", "Lat"))
+st_crs(GAsamp) <- st_crs(background)
+sf_use_s2(FALSE)
+GAsampint <- st_intersects(GAsamp, regions)
+sf_use_s2(TRUE)
+GAsamp$Region <- regions$Region[unlist(as.numeric(GAsampint))]
+GAcentroid <- c(-84.53, 32.66)
+GAsamp$X <- GAcentroid[1]
+GAsamp$Y <- GAcentroid[2]
+GAsamp$dvar <- median(centroids$dvar[centroids$Region == GAsamp$Region])
+GAsamp$Long <- st_coordinates(GAsamp)[1]
+GAsamp$Lat <- st_coordinates(GAsamp)[2]
+GAsamp <- as.data.table(GAsamp)
+GAsamp$geometry <- NULL
+GAsamp$sample <- GAsamp$vcf
+GAsamp$vcf <- NULL
+GAsamp$FL <- GAsamp$GA <- GAsamp$WE <- NULL
+centroids <- as.data.table(centroids)
+centroids$geometry <- NULL
+centroids <- rbindlist(list(centroids, GAsamp), fill = TRUE)
+centroids <- st_as_sf(centroids, coords = c("X", "Y"))
+st_crs(centroids) <- st_crs(background)
+## inds
+GAsamp <- st_as_sf(GAsamp, coords = c("Long", "Lat"))
+GAsamp$X <- GAsamp$Y <- GAsamp$dvar <- NULL
+inds <- rbindlist(list(as.data.frame(GAsamp),
+                       as.data.frame(inds)), fill = TRUE)
+inds <- st_as_sf(inds)
+st_crs(inds) <- st_crs(background)
+
+# plot
+pop_colors <- data.frame(region = sort(unique(tres_sum$Region)),
+                         color = pop_colors)
+density_plots <- lapply(sort(unique(tres_sum$Region)), function(x){
+  trsf <- if(x %in% regions$Region){
+    trsf <- regions
+  }
+  else{
+    trsf <- intersect_HIM_regions
+  }
+  dplot_region(x = centroids, 
+               region = x, 
+               range = range, 
+               inds = inds, 
+               region_sf = trsf, 
+               point_col = pop_colors$color[match(x, pop_colors$region)])
+})
+# pd <- plot_grid(plotlist = density_plots)
+```
+
+
+
+# Correlations
+Determine the lat/long correlations between breeding and nonbreeding areas.
+```{r}
+sumcords <- cbind(as.data.table(centroids), st_coordinates(centroids))
+sumcords[,Lat := Y]
+sumcords[,Long := X]
+sumcords$Y <- sumcords$X <- NULL
+sumcords <- rbindlist(list(Wintering = as.data.table(centroids), `Assigned Breeding` = sumcords),
+                      idcol = "type")
+sumcords <- melt(sumcords, id.vars = c("sample", "Region", "State", "dvar", "geometry", "type"),
+                 variable = "Coordtype", value = "Coordinate")
+sumcords$geometry <- NULL
+sumcords[,Coordtype := ifelse(Coordtype == "Long", "Longitude", "Latitude")]
+sumcords <- dcast(sumcords, sample + Region + State + dvar + Coordtype~type, value.var = "Coordinate")
+
+sumcords$coldate <- metas$Day[match(sumcords$sample, metas$vcf)]
+
+summary(lm(`Assigned Breeding` ~ Wintering + coldate, sumcords[Coordtype == "Latitude",]))
+summary(lm(`Assigned Breeding` ~ Wintering + coldate, sumcords[Coordtype == "Longitude",]))
+
+
+F2cor <- ggplot(sumcords,
+       aes(x = Wintering, y = `Assigned Breeding`, color = Region)) +
+  geom_point() + geom_smooth(aes(x = Wintering, y = `Assigned Breeding`), inherit.aes = FALSE, method = "lm") +
+  facet_wrap(~Coordtype, nrow = 1, scales = "free") +
+  theme_bw() +
+  theme(strip.background = element_blank()) +
+  scale_color_manual(values = pop_colors$color) +
+  theme(axis.text.x = element_text(angle = 90, vjust = .5, size = 10),
+        axis.text.y = element_text(size = 10),
+        axis.title.x = element_text(size = 12),
+        axis.title.y = element_text(size = 12),
+        legend.text = element_text(size = 8),
+        legend.title = element_text(size = 10),
+        strip.background = element_blank(),
+        strip.text = element_text(size = 10),
+  ) +
+  xlab("Nonbreeding Coord") + ylab("Breeding Coord")
+
+```
+
+# Final plot
+Generate the final plot incorporating the density plots and the spatial correlations.
+```{r}
+names(density_plots) <- unlist(lapply(purrr::map(purrr::map(density_plots, "nonbreeders"), "Region"), function(x) x[1]))
+densities_all <- rbindlist(purrr::map(density_plots, "density"), idcol = "Region")
+nonbreeders_all <- rbindlist(purrr::map(density_plots, "nonbreeders"))
+segments_all <- rbindlist(purrr::map(density_plots, "segments")) 
+assignments_all <- rbindlist(purrr::map(density_plots, "assignments"))
+regions_all <- rbindlist(purrr::map(density_plots, "region"), fill = TRUE, ignore.attr = TRUE)
+
+
+# scale densities across all regions
+densities_all[,scaled_density := scale(density, center = FALSE, scale = max(density, na.rm = TRUE)), by = Region]
+
+# setup alphas, need to do this by hand because the segments should be half as bright
+assignments_all[, scaled_dvar := scales::rescale(dvar, to = c(1, .3))]
+segments_all[, scaled_dvar := scales::rescale(dvar, to = c(.2, .05))]
+
+
+# backing layer
+bgp <- sf::st_intersection(background, range)
+
+# convert to sf
+regions_all <- st_as_sf(regions_all)
+nonbreeders_all <- st_as_sf(nonbreeders_all)
+assignments_all <- st_as_sf(assignments_all)
+segments_all <- st_as_sf(segments_all)
+st_crs(regions_all) <- st_crs(nonbreeders_all) <- st_crs(assignments_all) <- st_crs(segments_all) <- st_crs(background)
+
+p <- ggplot() +
+  facet_wrap(~Region) + 
+  geom_sf(data = background, fill = NA, color = alpha("darkgrey", .8)) + # background
+  geom_tile(data = densities_all, aes(fill = scaled_density, x = X, y = Y, color = scaled_density)) + # densities
+  khroma::scale_fill_batlowW(reverse = TRUE) +
+  khroma::scale_color_batlowW(reverse = TRUE) +
+  geom_sf(data = range, fill = NA, color = alpha("grey", .5)) + # range map
+  geom_sf(data = bgp, fill = NA, color = alpha("black", .03)) + # edges to ranges
+  geom_sf(data = regions_all[1:nrow(regions_all),], # this is a very odd bug, I get a "not a matrix" error unless run like this!
+          fill = alpha("grey", .8), color = alpha("black", .4)) + # gray ecoregions
+  guides(color = "none") +
+  ggnewscale::new_scale_color() +
+  geom_sf(data = nonbreeders_all, aes(color = Region), size = 2, show.legend = FALSE) + # sampling locations
+  scale_color_manual(values = pop_colors$color, breaks = pop_colors$region) +
+  ggspatial::geom_spatial_segment(data = segments_all, # segments
+                                  aes(x = Long, y = Lat,
+                                      xend = X, yend = Y,
+                                      alpha = scaled_dvar
+                                      ),
+                                  color = "black",
+                                  crs = sf::st_crs(background)) +
+  geom_sf(data = assignments_all, # assignment centroids
+          aes(alpha = scaled_dvar),
+          color = "black",
+          show.legend = FALSE, shape = 1) +
+  scale_alpha_identity() +
+  coord_sf(xlim = c(-140, -65), ylim = c(10, 60)) +
+  theme_bw() +
+  theme(axis.text.x = element_text(angle = 90, vjust = .5, size = 8),
+        axis.text.y = element_text(size = 8),
+        axis.title.x = element_blank(),
+        axis.title.y = element_blank(),
+        legend.text = element_text(size = 8),
+        legend.title = element_text(size = 12),
+        strip.background = element_blank(),
+        strip.text = element_text(size = 12),
+  ) +
+  ylab("Latitude") +
+  xlab("Longitude") +
+  guides(fill = guide_colorbar(title = "Scaled Density"))
+
+bh <- 8; bw <- 10
+ggsave("../../paper/Figures/Figure2a.jpg", p, height = bh, width = bw)
+ggsave("../../paper/Figures/Figure2b.jpg", F2cor, height = bh/3, width = bw*.8)
+
+# l1 <- ggpubr::get_legend(p)
+# l2 <- ggpubr::get_legend(F2cor)
+# F2 <- plot_grid(
+#   plot_grid(p + guides(fill = "none"), 
+#             F2cor + guides(color = "none"),
+#             nrow = 2, rel_heights = c(1, .4),
+#             align = "hv", axis = "lrbt"),
+#   plot_grid(l1, l2, nrow = 2, align = "hv", axis = "lt"),
+#   ncol = 2, rel_widths = c(1, .4))
+
+```
+
+
+```{r, eval=FALSE}
+bred <- bred[Coordtype == "Latitude",]
+mod <- lm(`Assigned Breeding` ~ Wintering, bred)
+bred$resid <- resid(mod)
+
+d_unk_only <- d_unk[,which(sample.meta(d_unk)$sample %in% bred$sample)]
+d_unk_only <- filter_snps(d_unk_only, maf = 0.05, hwe = 1e-6)
+sample.meta(d_unk_only)$resid <- bred$resid[match(sample.meta(d_unk_only)$sample, bred$sample)]
+
+d_unk_only <- calc_association(d_unk_only, response = "resid")
+
+
+
+d_unk_only <- run_random_forest(d_unk_only, response = "resid", importance = "permutation")
+rf <- d_unk_only$models
+d_unk_only <- d_unk_only$x
+asso_res <- get.snpR.stats(d_unk_only, stats = "random_forest")
+plot_manhattan(d_unk_only, "resid_RF_importance", chr = "CHROM")
+
+slices <- split(1:ncol(d_unk_only), 1:10)
+test <- data.table(obs = numeric(ncol(d_unk_only)),
+                   pred = 0,
+                   sample = "")
+
+for(i in 1:length(slices)){
+  snpR:::.console_hline()
+  print(i)
+  holdout <- slices[[i]]
+  mod <- run_random_forest(d_unk_only[,-holdout], response = "resid", importance = "permutation")
+  
+  sn <- format_snps(d_unk_only[,holdout], "sn")
+  fit <- predict(mod$models$.base_.base$model, data = t(sn[,-c(1:7)]))
+  
+  test[holdout,] <- data.table(obs = sample.meta(d_unk_only)[holdout,]$resid,
+                               pred = fit$predictions,
+                               sample = sample.meta(d_unk_only)[holdout,]$sample)
+  
+}
+
+mtest <- merge(test, as.data.table(bred), 
+               by = "sample", all.x = TRUE, all.y = FALSE, sort = FALSE)
+
+ggplot(mtest, aes(x = obs, y = pred, color = `Assigned Breeding`)) + geom_point() + geom_smooth(method = "lm")
+# ggplot(mtest, aes(x = Y, y = Lat)) + geom_point() + geom_smooth(method = "lm")
+
+cor(test$obs, test$pred)^2
+
+```
+# Leave-one-out cross-validation on breeders.
+
+Also do leave-one-out cross-validation on the breeders. This might take a while...
+
+```{r, eval=FALSE}
+# function to do one loo
+one_loo <- function(x, target_sample, seed, wd_dir, nloc = 10000, k = 10){
+  
+  # run ori-gen
+  all_ori_res <- vector("list", k)
+  for(i in 1:k){
+    set.seed(seed + i)
+    tsnps <- sample(nrow(x), nloc)
+    
+    owd <- getwd()
+    
+    nwd <- paste0(wd_dir, "/k", i)
+    dir.create(nwd)
+    setwd(nwd)
+    
+    format_snps(x[tsnps,-target_sample], "plink", 
+                outfile = "ori_plink_all", chr = "CHROM")
+    format_snps(x[tsnps,target_sample], "plink", 
+                outfile = "ori_unk_plink_all", chr = "CHROM")
+    locations <- sample.meta(x)[-target_sample, c("sample", "breeding_call", "State", "sg")]
+    locations <- merge(locations, sgs$simplified, by.x = "sg", by.y = "group", sort = FALSE, all.x = TRUE)
+    locations <- locations[,c("sg", "sample.x", "State.x", "Long", "Lat")]
+    colnames(locations) <- gsub("\\.x", "", colnames(locations))
+    colnames(locations)[4:5] <- c("longitude", "latitude")
+    fwrite(locations, "ori_loc_all.txt", sep = "\t", col.names = TRUE)
+    
+    # run OriGen
+    Ori_d <- ConvertUnknownPEDData_fix(PlinkFileName = "ori_plink_all", 
+                                       LocationFileName = "ori_loc_all.txt", 
+                                       PlinkUnknownFileName = "ori_unk_plink_all")
+    
+    tor_out <- OriGen::FitOriGenModelFindUnknowns(DataArray = Ori_d$DataArray, 
+                                                  SampleCoordinates = Ori_d$SampleCoordinates,
+                                                  UnknownData = Ori_d$UnknownData)
+    
+    # clean up the output into something nicely plottable
+    tor_res <- vector("list", dim(tor_out$UnknownGrids)[3])
+    for(j in 1:length(tor_res)){
+      tgrid <- as.data.table(tor_out$UnknownGrids[,,j])
+      tgrid$Long <- 1:nrow(tgrid)
+      tgrid <- melt(tgrid, id.vars = "Long", value.name = "Prob", variable.name = "Lat")
+      tgrid[,Lat := as.numeric(gsub("V", "", Lat))]
+      tgrid[,ind := j]
+      tor_res[[j]] <- tgrid
+    }
+    tor_res <- rbindlist(tor_res)
+    tor_res[,Assigned_Long := tor_out$GridCoordinates[1,Long]]
+    tor_res[,Assigned_Lat := tor_out$GridCoordinates[2,Lat]]
+    tor_res$Lat <- tor_res$Long <- NULL
+    fam <- fread("ori_unk_plink_all.fam", header = FALSE)
+    tor_res[,sample := fam$V2[ind]]
+    tor_res <- merge(tor_res, sample.meta(d_unk), by = "sample", all.x = TRUE) # add metadata
+    tor_res[,iter := i]
+    
+    all_ori_res[[i]] <- tor_res
+    
+    # clean-up
+    setwd(owd)
+    unlink(nwd, recursive = TRUE)
+  }
+  
+  # sum assignments across each iter
+  all_ori_res <- rbindlist(all_ori_res)
+  all_ori_res$ind <- target_sample
+  fwrite(all_ori_res, file = paste0(wd_dir, "/loo_res_", target_sample, ".txt"), sep = "\t", col.names = TRUE,
+         row.names = TRUE)
+}
+
+x <- d_unk[,-grep("nonbreeding", sample.meta(d_unk)$breeding_call)]
+wd_dir <- "../../results/GRSP/ori_loo"
+wd_dir <- normalizePath(wd_dir, winslash = "/")
+dir.create(wd_dir)
+seed <- 12312
+
+# run this in parallel
+cl <- parallel::makePSOCKcluster(6)
+doParallel::registerDoParallel(cl)
+
+#loop through each set
+loo_res <- foreach::foreach(q = 1:ncol(x),
+                          .packages = c("snpR", "data.table"), 
+                          .export = c("one_loo")) %dopar% {
+                            
+  twd <- paste0(wd_dir, "/s", q)
+  dir.create(twd)
+  setwd(twd)
+  
+  one_loo(x, target_sample = q, 
+          seed = seed, 
+          wd_dir = twd, 
+          nloc = 10000, 
+          k = 10)
+}
+
+parallel::stopCluster(cl)
+
+```
+Parse in results.
+```{r}
+# re-generate wd and x, since the above chunk doesn't eval more than once
+x <- d_unk[,-grep("nonbreeding", sample.meta(d_unk)$breeding_call)]
+wd_dir <- "../../results/GRSP/ori_loo"
+wd_dir <- normalizePath(wd_dir, winslash = "/")
+
+# read
+ori_loo_files <- paste0(wd_dir, "/s", 1:ncol(x), "/loo_res_", 1:ncol(x), ".txt")
+ori_loo <- rbindlist(lapply(ori_loo_files, fread))
+
+# merge in metadata
+ori_loo$sample <- sample.meta(x)$sample[ori_loo$ind]
+ori_loo$State <- sample.meta(x)$State[ori_loo$ind]
+ori_loo$Lat <- sample.meta(x)$Lat[ori_loo$ind]
+ori_loo$Long <- sample.meta(x)$Long[ori_loo$ind]
+```
+
+Calculate centroids.
+
+```{r}
+# summarize across iters
+ori_loo_sum <-  ori_loo[,list(Probsum = sum(Prob),
+                         sd = sd(Prob)), by = .(Assigned_Long, Assigned_Lat,
+                                                sample, State, Long, Lat)]
+ori_loo_sum[,Probsum_prop := Probsum/sum(Probsum), by = sample]
+
+# calculate centroids
+ori_loo_centroids <- sf::st_as_sf(ori_loo_sum, coords = c("Assigned_Long", "Assigned_Lat"))
+sf::st_crs(ori_loo_centroids) <- sf::st_crs(background)
+ori_loo_centroids <- centr::median_center(sf::st_transform(ori_loo_centroids, "ESRI:102003"), "sample", "Probsum")
+ori_loo_centroids <- sf::st_transform(ori_loo_centroids, sf::st_crs(background))
+ori_loo_centroids <- merge(ori_loo_centroids, 
+                           sample.meta(x), 
+                           by = "sample")
+
+# SD for points (weighted mean between centroid and different coords)
+uinds <- unique(ori_loo_sum$sample)
+ori_loo_res_sf <- sf::st_as_sf(ori_loo_sum, coords = c("Assigned_Long", "Assigned_Lat"))
+sf::st_crs(ori_loo_res_sf ) <- sf::st_crs(ori_loo_centroids)
+ori_loo_centroids$dvar <- NA
+for(i in 1:length(uinds)){
+  distances <- sf::st_distance(ori_loo_centroids[ori_loo_centroids$sample == uinds[i],],
+                               ori_loo_res_sf[ori_loo_res_sf$sample == uinds[i] &
+                                                ori_loo_res_sf$Probsum >= 0.01,])
+  ori_loo_centroids$dvar[ori_loo_centroids$sample == uinds[i]] <- 
+    weighted.mean(unlist(distances), ori_loo_res_sf[ori_loo_res_sf$sample == uinds[i] &
+                                                 ori_loo_res_sf$Probsum >= 0.01,]$Probsum)
+}
+
+# bind back in the coordinates as explicit columns
+ori_loo_centroids <- cbind(ori_loo_centroids, st_coordinates(ori_loo_centroids))
+colnames(ori_loo_centroids)[(ncol(ori_loo_centroids) - 2):(ncol(ori_loo_centroids) - 1)] <-
+  c("Assigned_Long", "Assigned_Lat")
+
+# euclid dist between assigned centroid and observed
+od <- as.data.frame(ori_loo_centroids)
+od$geometry <- NULL
+od <- st_as_sf(od, coords = c("Long", "Lat"), crs = st_crs(ori_loo_centroids))
+ed <-  sf::st_distance(ori_loo_centroids, od)
+ori_loo_centroids$dist <- as.numeric(diag(ed))
+ed <- as.data.table(ed)
+ed$s1 <- 1:nrow(ed)
+ed <- melt(ed, id.vars = "s1", variable.name = "s2", value.name = "dist")
+ed$s2 <- as.numeric(gsub("V", "", as.character(ed$s2)))
+ed[,match := s1 == s2]
+ed[,dist := as.numeric(dist)]
+ed[,dvar := ori_loo_centroids$dvar[ed$s1]]
+```
+
+Model for results: are LOO points assigned closer to themselves than to other points on average? Use a random effect of point ID (both the point and the comparison point) since there are repeated measures/non-independence.
+```{r}
+# are points assigned closer to themselves than they are to other points on average?
+summary(lmerTest::lmer(dist ~ match + (1|s1) + (1|s2), data = ed)) # yes, they are significantly closer in assignment to their true locations than to the other locations
+
+# comparison models
+# summary(lmerTest::lmer(dist ~ match + (1|s2), data = ed)) 
+# summary(lmerTest::lmer(dist ~ match + (1|s1), data = ed))
+# summary(lm(dist ~ match, data = ed))
+```
+
+Note that using a random effect for only the subject point or no random effect does not change the outcome. With this model, points assigned 114km closer to their actual sampling location than to other points, on average!

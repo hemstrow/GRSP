@@ -1,0 +1,42 @@
+---
+title: "Figure_S1"
+output: html_document
+date: "2025-07-10"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(data.table); library(ggplot2)
+
+```
+
+```{r}
+m <- fread("../../data/metadata/all_sequenced_ind_meta.tsv")
+units <- fread("../../data/metadata/units_GRSP.tsv")
+units <- units[-which(duplicated(sample) | duplicated(sample, fromLast = TRUE)),]
+
+depths <- fread("../../data/second_run/flagstat_table_full.txt")
+depths[,sample := gsub("\\..+", "", file)]
+
+units <- merge(units, depths, by = "sample")
+units <- merge(units, m, by = "sample")
+
+units$State <- gsub("Alberta", "AB", units$State )
+units$State <- gsub("Saskatchewan", "SK", units$State)
+units$State <- gsub("California", "CA", units$State)
+
+units[,Breeding_call := ifelse(units$Country_code != "USA", "nonbreeding", "breeding")]
+units[Breeding == "N", Breeding_call := "nonbreeding"]
+units[Breeding_call == "nonbreeding", State := "Wintering"]
+FS1 <- ggplot(units, aes(x = State, y = dup_rate)) +
+  geom_boxplot(outliers = FALSE) +
+  geom_jitter(height = 0, alpha = .2) +
+  theme_bw() +
+  khroma::scale_color_vibrant() +
+  theme(axis.text.x = element_text(angle = 90, vjust = .5))  +
+  ylab("Proportion Optical/PCR Duplicates")
+
+ggsave("../../results/GRSP/Figures/Figure_S1.pdf", height = 7, width = 10)
+
+```
+

@@ -1,0 +1,110 @@
+CM063127.1 Passerculus sandwichensis isolate bPasSan2 chromosome 1, whole genome shotgun sequence	157118810
+CM063128.1 Passerculus sandwichensis isolate bPasSan2 chromosome 2, whole genome shotgun sequence	118505492
+CM063129.1 Passerculus sandwichensis isolate bPasSan2 chromosome 3, whole genome shotgun sequence	116753934
+JAVKUW010000005.1 Passerculus sandwichensis isolate bPasSan2 chromosome 3 SUPER_3_unloc_1, whole gen	166981
+CM063130.1 Passerculus sandwichensis isolate bPasSan2 chromosome 4, whole genome shotgun sequence	74669597
+CM063131.1 Passerculus sandwichensis isolate bPasSan2 chromosome 5, whole genome shotgun sequence	73843927
+CM063132.1 Passerculus sandwichensis isolate bPasSan2 chromosome 6, whole genome shotgun sequence	64395891
+CM063133.1 Passerculus sandwichensis isolate bPasSan2 chromosome 7, whole genome shotgun sequence	42001592
+CM063134.1 Passerculus sandwichensis isolate bPasSan2 chromosome 8, whole genome shotgun sequence	36609516
+CM063135.1 Passerculus sandwichensis isolate bPasSan2 chromosome 9, whole genome shotgun sequence	31469236
+CM063136.1 Passerculus sandwichensis isolate bPasSan2 chromosome 10, whole genome shotgun sequence	26882971
+CM063137.1 Passerculus sandwichensis isolate bPasSan2 chromosome 11, whole genome shotgun sequence	23780850
+CM063138.1 Passerculus sandwichensis isolate bPasSan2 chromosome 12, whole genome shotgun sequence	21993524
+CM063139.1 Passerculus sandwichensis isolate bPasSan2 chromosome 13, whole genome shotgun sequence	21428435
+CM063140.1 Passerculus sandwichensis isolate bPasSan2 chromosome 14, whole genome shotgun sequence	20643668
+CM063141.1 Passerculus sandwichensis isolate bPasSan2 chromosome 15, whole genome shotgun sequence	20089060
+CM063142.1 Passerculus sandwichensis isolate bPasSan2 chromosome 16, whole genome shotgun sequence	17702597
+CM063143.1 Passerculus sandwichensis isolate bPasSan2 chromosome 17, whole genome shotgun sequence	16457082
+CM063144.1 Passerculus sandwichensis isolate bPasSan2 chromosome 18, whole genome shotgun sequence	15111997
+CM063145.1 Passerculus sandwichensis isolate bPasSan2 chromosome 19, whole genome shotgun sequence	13871451
+CM063146.1 Passerculus sandwichensis isolate bPasSan2 chromosome 20, whole genome shotgun sequence	12786134
+JAVKUW010000025.1 Passerculus sandwichensis isolate bPasSan2 chromosome 20 SUPER_20_unloc_1, whole g	100785
+CM063147.1 Passerculus sandwichensis isolate bPasSan2 chromosome 21, whole genome shotgun sequence	12843575
+CM063148.1 Passerculus sandwichensis isolate bPasSan2 chromosome 22, whole genome shotgun sequence	12734069
+CM063149.1 Passerculus sandwichensis isolate bPasSan2 chromosome 23, whole genome shotgun sequence	12400718
+CM063150.1 Passerculus sandwichensis isolate bPasSan2 chromosome 24, whole genome shotgun sequence	11942631
+JAVKUW010000030.1 Passerculus sandwichensis isolate bPasSan2 chromosome 24 SUPER_24_unloc_1, whole g	80768
+JAVKUW010000031.1 Passerculus sandwichensis isolate bPasSan2 chromosome 24 SUPER_24_unloc_2, whole g	60182
+JAVKUW010000032.1 Passerculus sandwichensis isolate bPasSan2 chromosome 24 SUPER_24_unloc_3, whole g	47632
+JAVKUW010000033.1 Passerculus sandwichensis isolate bPasSan2 chromosome 24 SUPER_24_unloc_4, whole g	34628
+CM063151.1 Passerculus sandwichensis isolate bPasSan2 chromosome 25, whole genome shotgun sequence	10884504
+CM063152.1 Passerculus sandwichensis isolate bPasSan2 chromosome 26, whole genome shotgun sequence	10877822
+CM063153.1 Passerculus sandwichensis isolate bPasSan2 chromosome 27, whole genome shotgun sequence	10380312
+CM063154.1 Passerculus sandwichensis isolate bPasSan2 chromosome 28, whole genome shotgun sequence	10366099
+CM063155.1 Passerculus sandwichensis isolate bPasSan2 chromosome 29, whole genome shotgun sequence	10159921
+CM063156.1 Passerculus sandwichensis isolate bPasSan2 chromosome 30, whole genome shotgun sequence	9602074
+JAVKUW010000040.1 Passerculus sandwichensis isolate bPasSan2 chromosome 30 SUPER_30_unloc_1, whole g	87259
+JAVKUW010000041.1 Passerculus sandwichensis isolate bPasSan2 chromosome 30 SUPER_30_unloc_2, whole g	80553
+JAVKUW010000042.1 Passerculus sandwichensis isolate bPasSan2 chromosome 30 SUPER_30_unloc_3, whole g	74550
+CM063157.1 Passerculus sandwichensis isolate bPasSan2 chromosome 31, whole genome shotgun sequence	9582722
+CM063158.1 Passerculus sandwichensis isolate bPasSan2 chromosome 32, whole genome shotgun sequence	9137761
+CM063159.1 Passerculus sandwichensis isolate bPasSan2 chromosome 33, whole genome shotgun sequence	8750729
+CM063160.1 Passerculus sandwichensis isolate bPasSan2 chromosome 34, whole genome shotgun sequence	8359361
+CM063161.1 Passerculus sandwichensis isolate bPasSan2 chromosome 35, whole genome shotgun sequence	7938997
+CM063162.1 Passerculus sandwichensis isolate bPasSan2 chromosome 36, whole genome shotgun sequence	7587391
+CM063163.1 Passerculus sandwichensis isolate bPasSan2 chromosome 37, whole genome shotgun sequence	7277738
+JAVKUW010000050.1 Passerculus sandwichensis isolate bPasSan2 chromosome 37 SUPER_37_unloc_1, whole g	100428
+CM063164.1 Passerculus sandwichensis isolate bPasSan2 chromosome 38, whole genome shotgun sequence	6864239
+CM063165.1 Passerculus sandwichensis isolate bPasSan2 chromosome 39, whole genome shotgun sequence	1118955
+JAVKUW010000053.1 Passerculus sandwichensis isolate bPasSan2 chromosome 39 SUPER_39_unloc_1, whole g	38839
+CM063166.1 Passerculus sandwichensis isolate bPasSan2 chromosome W, whole genome shotgun sequence	38172582
+CM063167.1 Passerculus sandwichensis isolate bPasSan2 chromosome Z, whole genome shotgun sequence	81238976
+JAVKUW010000092.1 Passerculus sandwichensis isolate bPasSan2 scaffold_119, whole genome shotgun sequ	89528
+JAVKUW010000082.1 Passerculus sandwichensis isolate bPasSan2 scaffold_121, whole genome shotgun sequ	85512
+JAVKUW010000095.1 Passerculus sandwichensis isolate bPasSan2 scaffold_124, whole genome shotgun sequ	75411
+JAVKUW010000109.1 Passerculus sandwichensis isolate bPasSan2 scaffold_127, whole genome shotgun sequ	70740
+JAVKUW010000074.1 Passerculus sandwichensis isolate bPasSan2 scaffold_129, whole genome shotgun sequ	69507
+JAVKUW010000059.1 Passerculus sandwichensis isolate bPasSan2 scaffold_132, whole genome shotgun sequ	66116
+JAVKUW010000084.1 Passerculus sandwichensis isolate bPasSan2 scaffold_134, whole genome shotgun sequ	64447
+JAVKUW010000068.1 Passerculus sandwichensis isolate bPasSan2 scaffold_135, whole genome shotgun sequ	64398
+JAVKUW010000102.1 Passerculus sandwichensis isolate bPasSan2 scaffold_138, whole genome shotgun sequ	53982
+JAVKUW010000083.1 Passerculus sandwichensis isolate bPasSan2 scaffold_142, whole genome shotgun sequ	51463
+JAVKUW010000081.1 Passerculus sandwichensis isolate bPasSan2 scaffold_146, whole genome shotgun sequ	46410
+JAVKUW010000075.1 Passerculus sandwichensis isolate bPasSan2 scaffold_148, whole genome shotgun sequ	43348
+JAVKUW010000105.1 Passerculus sandwichensis isolate bPasSan2 scaffold_149, whole genome shotgun sequ	42143
+JAVKUW010000086.1 Passerculus sandwichensis isolate bPasSan2 scaffold_154, whole genome shotgun sequ	38640
+JAVKUW010000070.1 Passerculus sandwichensis isolate bPasSan2 scaffold_155, whole genome shotgun sequ	37208
+JAVKUW010000063.1 Passerculus sandwichensis isolate bPasSan2 scaffold_156, whole genome shotgun sequ	37164
+JAVKUW010000079.1 Passerculus sandwichensis isolate bPasSan2 scaffold_159, whole genome shotgun sequ	35967
+JAVKUW010000085.1 Passerculus sandwichensis isolate bPasSan2 scaffold_161, whole genome shotgun sequ	35170
+JAVKUW010000066.1 Passerculus sandwichensis isolate bPasSan2 scaffold_162, whole genome shotgun sequ	34863
+JAVKUW010000099.1 Passerculus sandwichensis isolate bPasSan2 scaffold_163, whole genome shotgun sequ	34685
+JAVKUW010000054.1 Passerculus sandwichensis isolate bPasSan2 scaffold_165, whole genome shotgun sequ	34361
+JAVKUW010000064.1 Passerculus sandwichensis isolate bPasSan2 scaffold_166, whole genome shotgun sequ	34121
+JAVKUW010000108.1 Passerculus sandwichensis isolate bPasSan2 scaffold_167, whole genome shotgun sequ	33681
+JAVKUW010000110.1 Passerculus sandwichensis isolate bPasSan2 scaffold_168, whole genome shotgun sequ	33651
+JAVKUW010000073.1 Passerculus sandwichensis isolate bPasSan2 scaffold_169, whole genome shotgun sequ	33600
+JAVKUW010000096.1 Passerculus sandwichensis isolate bPasSan2 scaffold_170, whole genome shotgun sequ	33274
+JAVKUW010000104.1 Passerculus sandwichensis isolate bPasSan2 scaffold_171, whole genome shotgun sequ	32139
+JAVKUW010000076.1 Passerculus sandwichensis isolate bPasSan2 scaffold_172, whole genome shotgun sequ	31720
+JAVKUW010000080.1 Passerculus sandwichensis isolate bPasSan2 scaffold_173, whole genome shotgun sequ	31516
+JAVKUW010000106.1 Passerculus sandwichensis isolate bPasSan2 scaffold_174, whole genome shotgun sequ	31461
+JAVKUW010000077.1 Passerculus sandwichensis isolate bPasSan2 scaffold_176, whole genome shotgun sequ	30543
+JAVKUW010000090.1 Passerculus sandwichensis isolate bPasSan2 scaffold_178, whole genome shotgun sequ	28207
+JAVKUW010000056.1 Passerculus sandwichensis isolate bPasSan2 scaffold_179, whole genome shotgun sequ	27229
+JAVKUW010000062.1 Passerculus sandwichensis isolate bPasSan2 scaffold_180, whole genome shotgun sequ	26502
+JAVKUW010000078.1 Passerculus sandwichensis isolate bPasSan2 scaffold_181, whole genome shotgun sequ	24300
+JAVKUW010000097.1 Passerculus sandwichensis isolate bPasSan2 scaffold_182, whole genome shotgun sequ	24136
+JAVKUW010000065.1 Passerculus sandwichensis isolate bPasSan2 scaffold_183, whole genome shotgun sequ	23914
+JAVKUW010000071.1 Passerculus sandwichensis isolate bPasSan2 scaffold_184, whole genome shotgun sequ	23881
+JAVKUW010000107.1 Passerculus sandwichensis isolate bPasSan2 scaffold_185, whole genome shotgun sequ	23832
+JAVKUW010000101.1 Passerculus sandwichensis isolate bPasSan2 scaffold_186, whole genome shotgun sequ	23769
+JAVKUW010000055.1 Passerculus sandwichensis isolate bPasSan2 scaffold_187, whole genome shotgun sequ	23066
+JAVKUW010000057.1 Passerculus sandwichensis isolate bPasSan2 scaffold_188, whole genome shotgun sequ	23031
+JAVKUW010000088.1 Passerculus sandwichensis isolate bPasSan2 scaffold_189, whole genome shotgun sequ	20998
+JAVKUW010000098.1 Passerculus sandwichensis isolate bPasSan2 scaffold_190, whole genome shotgun sequ	20202
+JAVKUW010000087.1 Passerculus sandwichensis isolate bPasSan2 scaffold_191, whole genome shotgun sequ	19286
+JAVKUW010000067.1 Passerculus sandwichensis isolate bPasSan2 scaffold_34, whole genome shotgun seque	8470825
+JAVKUW010000094.1 Passerculus sandwichensis isolate bPasSan2 scaffold_35, whole genome shotgun seque	7944438
+JAVKUW010000093.1 Passerculus sandwichensis isolate bPasSan2 scaffold_39, whole genome shotgun seque	7534240
+JAVKUW010000058.1 Passerculus sandwichensis isolate bPasSan2 scaffold_40, whole genome shotgun seque	7435929
+JAVKUW010000091.1 Passerculus sandwichensis isolate bPasSan2 scaffold_42, whole genome shotgun seque	7097830
+JAVKUW010000089.1 Passerculus sandwichensis isolate bPasSan2 scaffold_46, whole genome shotgun seque	3213129
+JAVKUW010000061.1 Passerculus sandwichensis isolate bPasSan2 scaffold_57, whole genome shotgun seque	806455
+JAVKUW010000100.1 Passerculus sandwichensis isolate bPasSan2 scaffold_71, whole genome shotgun seque	429809
+JAVKUW010000069.1 Passerculus sandwichensis isolate bPasSan2 scaffold_76, whole genome shotgun seque	301863
+JAVKUW010000103.1 Passerculus sandwichensis isolate bPasSan2 scaffold_78, whole genome shotgun seque	275387
+JAVKUW010000060.1 Passerculus sandwichensis isolate bPasSan2 scaffold_80, whole genome shotgun seque	254159
+JAVKUW010000072.1 Passerculus sandwichensis isolate bPasSan2 scaffold_88, whole genome shotgun seque	180757
+CM063168.1 Passerculus sandwichensis isolate bPasSan2 mitochondrion, complete sequence, whole genome	16778

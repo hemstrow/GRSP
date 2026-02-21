@@ -1,0 +1,55 @@
+Contact	State	AreaReserve	Station	Freq
+Nancy Mahony	Alberta	""	""	7
+Celine Carneiro	AZ	""	""	14
+Chris Latimer	AZ	""	""	4
+Ricardo Canales	Chihuahua	""	""	11
+EHS	CO	""	""	5
+ENY	CO	""	""	2
+MMW	CO	""	""	1
+Ricardo Canales	Coahuila	""	""	47
+Ricardo Canales	Durango	""	""	5
+Celine Carneiro	FL	""	""	12
+Celine Carneiro	GA	""	""	11
+Blanca Estela Hernandez Banos	Guerrero	""	""	3
+Celine Carneiro	KS	""	""	9
+Kate Slankard	KY	""	""	4
+Lynn Schofield	MN	""	""	6
+Blanca Estela Hernandez Banos	Morelos	""	""	2
+Andy Boyce	MT	""	""	6
+JP	MT	""	""	1
+Maggie Blake	MT	""	""	6
+NR	MT	""	""	3
+Chris Latimer	ND	""	""	4
+EHS	ND	""	""	2
+KB	ND	""	""	3
+KW	ND	""	""	9
+TW	ND	""	""	2
+Sheela Turbek	Oaxaca	""	""	23
+Blanca Estela Hernandez Banos	Queretaro	""	""	1
+Sheela Turbek	Salama	""	""	11
+Nancy Mahony	Saskatchewan	""	""	6
+Sergio Gomez Villaverde	Veracruz	""	""	10
+Sheela Turbek	Zacapa	""	""	21
+Todd Katzner	CA	Altamont Pass Wind Farm-Golden Hills North	""	1
+Sheela Turbek	SD	Grand River National Grassland	""	7
+Alice Boyle	KS	Konza Prairie Biological Station	""	11
+Sheela Turbek	ND	Kunkel School Section Prairie	""	6
+Sheela Turbek	ND	Manitou School Section Prairie	""	6
+Caroline Ellison	TX	Matador Wildlife Management Area	""	1
+Josh Lefever	TX	MIMMS-15A	""	2
+Josh Lefever	TX	MIMMS-26A	""	1
+Josh Lefever	TX	MIMMS-NWA	""	2
+Josh Lefever	TX	MIMMS-NWB	""	5
+Josh Lefever	TX	MIMMS-NWE	""	4
+Josh Lefever	TX	MIMMS-NWF	""	1
+Josh Lefever	TX	MIMMS-NWG	""	1
+Josh Lefever	TX	MIMMS-NWH	""	3
+Ricardo Canales	Chihuahua	Rancho El Uno	""	10
+Josh Lefever	TX	RP-1	""	2
+Kate Slankard	KY	Shaker Village	""	3
+Chris Latimer	CO	Soapstone Prairie Natural Area	""	3
+Mart’n Pereda	Durango	Villa Ocampo	""	23
+Lauren Helton	CA	""	Ackerson Meadow	1
+Todd Katzner	CA	""	Altamont Pass Wind Farm	1
+Rob Fleischer	MD	""	Chester River Field Research Center	12
+Charlie Muse	TN	""	Seven Islands Wr	2

@@ -1,0 +1,630 @@
+---
+title: "Figure1"
+output: html_document
+date: "2025-06-13"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(gradientForest); library(snpR); library(ggplot2); library(sf); library(vegan); library(rtracklayer); library(OriGen)
+source("../genoscape_func.R");
+library(cowplot)
+color_tab <- data.frame(state = c("AB", "AZ", "CO", "KS", "MN", "MT", "ND", "SD", "FL", "MD", "GA"),
+                        color = c(khroma::color("batlow")(11)))
+```
+
+# Run a GEA
+
+## Import data and prepare raw
+Imports the general data and the CHR7 data, merges, and saves. Only need to run once.
+```{r,eval=FALSE}
+d1 <- readRDS("../../data/second_run/pass-maf-0_maf0.05_concat_minGP0.95_lmiss_0.9.recode_hfhet0.55_goodchr_unlinked_snpR.RDS")
+d2 <- readRDS("../../data/second_run/pass-maf-0_maf0.05_concat_minGP0.95_lmiss_0.9.recode_hfhet0.55_chr7noinv_unlinked_snpR.RDS")
+
+dm <- merge_snpRdata(d1, d2, all = TRUE)
+
+inv <- fread("../../data/second_run/chr7_inversion_type.txt")
+inv[,type := ifelse(type == 0, "AA",
+                    ifelse(type == 1, "AC", "CC"))]
+inv <- matrix(inv$type, nrow = 1)
+inv <- as.data.frame(inv)
+colnames(inv) <- colnames(dm)
+sni <- data.frame(CHROM = "CM063133_1", position = 16743234, ID = NA, REF = "A", ALT = "C", QUAL = NA, FILTER = "PASS")
+
+dm <- import.snpR.data(rbind(genotypes(dm), inv), 
+                       sample.meta = sample.meta(dm),
+                       snp.meta = rbind(snp.meta(dm)[,-ncol(snp.meta(dm))],
+                                        sni))
+
+saveRDS(dm, "../../data/second_run/pass-maf-0_maf0.05_concat_minGP0.95_lmiss_0.9.recode_hfhet0.55_all_snpR.RDS")
+
+```
+
+## Import and prepare data:
+
+```{r, eval=FALSE}
+d <- readRDS("../../data/second_run/pass-maf-0_maf0.05_concat_minGP0.95_lmiss_0.9.recode_hfhet0.55_all_snpR.RDS")
+bad <- which(is.na(sample.meta(d)$Long))
+bad <- c(bad, which(sample.meta(d)$BGP_ID == "22N12084")) # remove outlier FL sample
+if(length(bad) > 0){
+  d <- d[,-bad]
+}
+
+# read in background map here for crs
+background <- rnaturalearth::ne_states(country = c("United States of America", "Canada", "Mexico"), returnclass = 'sf')
+
+# # mantel test for IBD in the western cluster
+# sample.meta(d)$CU <- ifelse(sample.meta(d)$State == "Georgia", "Southeast",
+#                             ifelse(sample.meta(d)$State == "Florida", "Florida",
+#                                    ifelse(sample.meta(d)$State == "Maryland", "Admixed",
+#                                           "Western")))
+# dwest <- d[CU = "Western"]
+# rm(d)
+# dwest <- calc_isolation_by_distance(dwest, x_y = c("Long", "Lat"))
+
+
+# spatial average
+samps <- sample.meta(d)
+groups <- group_points(samps, dist = 5e4, coords = c("Long", "Lat"), crs = st_crs(background))
+ggplot() + geom_sf(data = background) +
+  geom_point(data = groups$simplified, aes(x = Long, y = Lat, color = n), size = 4) +
+  khroma::scale_color_batlow() +
+  coord_sf(xlim = c(-140, -65), ylim = c(23, 60))
+
+# get allele frequencies per group after removing spatial groups that have too few members
+sample.meta(d)$spatial_group <- groups$full$group
+too_small <- summarize_facets(d, "spatial_group")$spatial_group
+too_small <- names(too_small)[which(too_small < 5)]
+if(length(too_small) > 0){
+  d <- d[spatial_group = -c(too_small)]
+  groups$full <- groups$full[-which(group %in% too_small),]
+  groups$simplified <- groups$simplified[-which(group %in% too_small),]
+
+}
+d <- filter_snps(d, maf = 0.05, maf_facets = "spatial_group")
+
+# get allele frequencies for each spatial group
+d <- tabulate_allele_frequency_matrix(d, "spatial_group")
+afm <- get.snpR.stats(d, "spatial_group", "allele_frequency_matrix")
+loci_names <- gsub("_.+", "", colnames(afm$spatial_group$.base))
+afm <- afm$spatial_group$.base[,-which(duplicated(loci_names))]
+afm <- afm[order(as.numeric(rownames(afm))),]
+
+# make sure sorting for simplified is right
+groups$simplified <- groups$simplified[order(as.numeric(groups$simplified$group)),]
+```
+
+## Figure out which markers are in intergenic space (i.e. more likely neutral)
+```{r,eval=FALSE}
+# best we have is transcript info, still better than nothing
+gff <- rtracklayer::readGFF("../data/GCA_031885435.1_bPasSan2.pri.xenoRefGene.gtf.gz")
+gff <- as.data.table(gff)
+gff <- gff[type == "transcript",]
+
+genic <- numeric()
+snm <- as.data.table(snp.meta(d))
+snm$ord <- 1:nrow(snm)
+for(i in 1:nrow(gff)){
+  if(i %% 1000 == 0){cat(i, "\n")}
+  genic <- c(genic, snm[which(CHROM == gsub("\\.", "_", gff[i,]$seqid) &
+                                position >= gff[i,]$start &
+                                position <= gff[i,]$end),]$ord)
+}
+
+d_neut <- d[-genic,]
+d_neut <- tabulate_allele_frequency_matrix(d_neut, "spatial_group")
+afm_neut <- get.snpR.stats(d_neut, "spatial_group", "allele_frequency_matrix")
+loci_names_neut <- gsub("_.+", "", colnames(afm_neut$spatial_group$.base))
+afm_neut <- afm_neut$spatial_group$.base[,-which(duplicated(loci_names_neut))]
+afm_neut <- afm_neut[order(as.numeric(rownames(afm_neut))),]
+```
+
+
+## Read in spatial data and map to sample positions.
+
+This first chunk makes a list of spatial raster files, should be run every time.
+```{r}
+
+bioclim_files <- list.files("../data/environmental_rasters/current_bioclim_variables_wc2.0_30s_bio/", ".tif", full.names = TRUE)
+nns <- paste0("bio", gsub(".+_", "", gsub("\\.tif", "", bioclim_files)))
+bioclim_files <- c(bioclim_files,
+                   "../data/environmental_rasters/human_impact_raster/hii.tif",
+                   "../data/environmental_rasters/TreeCover/tree.tif",
+                   "../data/environmental_rasters/NDVI_vegetation/ndvimax.tif",
+                   "../data/environmental_rasters/elevation.tif")
+nns <- c(nns, "hii", "treecover", "ndvimax", "elevation")
+```
+
+Prepare the spatial data, map to each spatial average. This only needs to be run once.
+```{r, eval=FALSE}
+buffer <- 1e3 # 1km buffer around points over which rasters will be averaged.
+
+# prep range, bioclim files
+range <- sf::st_read("../data/graspa_range_2022/graspa_range_2022.gpkg")
+range <- range[range$season == "breeding",]
+
+bigclim <- sf::st_as_sf(groups$full)
+bioclim <- sf::st_as_sf(groups$simplified)
+sf::st_crs(bioclim) <- sf::st_crs(background)
+sf::st_crs(bigclim) <- sf::st_crs(background)
+
+# prep buffers around points
+## save scaling info for later prediction--need to scale the spatial offset values the same way or they aren't comparable.
+scale_info <- vector("list", length = length(bioclim_files))
+names(scale_info) <- nns
+scale_info <- list(pops = scale_info, inds = scale_info)
+
+for(i in 1:length(bioclim_files)){
+  # read in the correct raster
+  cat(bioclim_files[i], "\n")
+  ras <- raster::raster(bioclim_files[i])
+  bigclim <- sf::st_transform(bigclim, raster::crs(ras))
+
+  ext <- raster::extract(ras, bigclim, fun = mean, buffer = buffer)
+  bigclim$ras <- ext
+  colnames(bigclim)[colnames(bigclim) == "ras"] <- nns[i]
+  group_means <- as.data.table(bigclim)
+  group_means$ras <- ext
+  group_means <- group_means[,mean(ras), by = group]
+  group_means <- group_means[order(as.numeric(group)),]
+
+  scale_info$pops[[nns[i]]] <- list(mean = mean(group_means[match(bioclim$group, group), V1]),
+                                    sd = sd(group_means[match(bioclim$group, group), V1]))
+
+  scale_info$inds[[nns[i]]] <- list(mean = mean(bigclim[,nns[i], drop = TRUE]),
+                                    sd = sd(bigclim[,nns[i], drop = TRUE]))
+
+  bioclim$ras <- scale(group_means[match(bioclim$group, group), V1])
+  bigclim[,nns[i]] <- scale(bigclim[,nns[i], drop = TRUE])
+
+  colnames(bioclim)[which(colnames(bioclim) == "ras")] <- nns[i]
+}
+
+saveRDS(list(afm = afm, d = d, d_neut = d_neut, afm_neut = afm_neut, groups = groups, nns = nns,
+             bigclim = bigclim, bioclim = bioclim,
+             range = range, background = background,
+             scale_info = scale_info),
+        "../data/GRSP_spatial_group_afm.RDS")
+```
+
+Read in the pre-run results:
+```{r}
+d <- readRDS("../../data/GRSP_spatial_group_afm.RDS")
+d_neut <- d$d_neut
+afm_neut <- d$afm_neut
+afm <- d$afm
+groups <- d$groups
+nns <- d$nns
+bigclim <- d$bigclim
+bioclim <- d$bioclim
+range <- d$range
+background <- d$background
+scale_info <- d$scale_info
+d <- d$d
+```
+
+
+## prep and run the gradient forest
+
+The gradient forest is slow, so run it with only a subset of loci. Do this multiple times to ensure that different subsets don't change too much! 
+
+Prep things first:
+```{r}
+NAs <- which(colSums(is.na(afm)) != 0)
+NA_loci <- gsub("_.+", "", names(NAs))
+if(length(NA_loci) > 0){
+  NAs <- lapply(NA_loci, function(y) {grepl(y, colnames(afm))})
+  NAs <- Reduce('+', NAs)
+  NAs <- which(NAs > 0)
+  afm <- afm[,-NAs]
+}
+
+# pca covar
+r <- prcomp(afm_neut)
+plot((r$sdev/sum(r$sdev))*100) # percent explaind var, use first 3
+r <- cbind(as.data.frame(r$x)[,1:3], group = rownames(r$x))
+
+
+# spatial distance matrix via geosphere
+gd <- as.data.frame(groups$simplified[,c("Long", "Lat")])
+gd <- sf::st_as_sf(gd, coords = c("Long", "Lat"))
+sf::st_crs(gd) <- sf::st_crs(background)
+gd <- geosphere::distm(as(gd, "Spatial"), fun = geosphere::distHaversine)
+gd <- as.dist(gd)
+
+# MEMs with adespatial
+mem1 <- adespatial::dbmem(gd)
+adespatial::moran.randtest(mem1) # three are significant
+mem1m <- as.data.frame(mem1[,1:3])
+mem1m$group <- rownames(afm) # since the afm is sorted the order is the same.
+
+envs <- as.data.frame(bioclim) # same order since afm was sorted.
+envs <- envs[,-which(!colnames(envs) %in% c(nns, "group"))]
+
+```
+
+Then run the gradient forest (only need to run this *chunk* once).
+
+```{r, eval=FALSE}
+
+# run the forest five times to look for consistancy in selected variables depending on the number of pulled loci.
+gfs <- vector("list", 5)
+for(i in 1:length(gfs)){
+  set.seed(321+i)
+  sub_afm <- afm[,sample(ncol(afm), 10000, FALSE)]
+  sub_afm <- as.data.frame(sub_afm)
+
+  # set depth of conditional permutation
+  lev <- floor(log2(ncol(sub_afm)*0.368/2))
+
+  loci <- colnames(sub_afm)
+  sub_afm$group <- rownames(sub_afm)
+
+
+  gfd <- merge(sub_afm, envs, by = "group") # this will also remove data for any groups we removed for sample sizes earlier
+  gfd <- merge(gfd, r, by = "group")
+  gfd <- merge(gfd, mem1m, by = "group")
+  gfd$group <- NULL
+
+  colnames(gfd) <- make.names(colnames(gfd))
+
+  # build the model
+  snpR:::.suppress_specific_warning(gfs[[i]] <-
+                                      gradientForest::gradientForest(gfd,
+                                                                     predictor.vars =
+                                                                       make.names(c(nns,
+                                                                                    colnames(r)[-ncol(r)],
+                                                                                    colnames(mem1m)[-ncol(mem1m)])),
+                                                                     response.vars =
+                                                                       make.names(loci),
+                                                                     ntree = 100,
+                                                                     transform = NULL,
+                                                                     compact = TRUE,
+                                                                     nbin = 101,
+                                                                     maxLevel = lev,
+                                                                     trace = TRUE), "five or fewer unique")
+}
+
+saveRDS(gfs,
+        "../data/GRSP_spatial_group_gfs.RDS")
+```
+
+Read in pre-run results:
+
+```{r}
+gfs <- readRDS("../../data/GRSP_spatial_group_gfs.RDS")
+```
+
+## look at GF results
+```{r}
+for(i in 1:length(gfs)){
+  plot(gfs[[i]],plot.type="Overall.Importance")
+}
+
+imp <- lapply(gfs, function(x) as.data.frame(t(as.data.frame(gradientForest::importance(x,"Weighted")))))
+imp <- data.table::rbindlist(imp, use.names = TRUE)
+imp <- data.table::melt.data.table(imp)
+imp$variable <- factor(imp$variable, levels = names(rev(sort(tapply(imp$value, imp$variable, median)))))
+
+med_imp <- imp[,median(value), by = variable]
+imppd <- copy(imp)
+
+```
+
+
+## Pick the top uncorrelated variables 
+
+Pick the top variables with importance above some cuttoff. Also generating Figure S4 here.
+
+```{r}
+ntar <- 22
+corlim <- .7
+imp_cut <- 0.006 # new, since non-important vars can bias RDA outputs (https://doi.org/10.1111/1755-0998.14008). Picked 0.006 off of importance distribution
+uncor <- as.data.frame(matrix(0, nrow(afm), ntar))
+i <- 1
+prog <- 1
+cordat <- cor(as.data.frame(bioclim)[,colnames(bioclim) %in% nns])
+imp <- med_imp$V1
+names(imp) <- med_imp$variable
+imp <- imp[-which(names(imp) %in% c(colnames(r), colnames(mem1)))]
+while(prog <= ntar & i <= length(nns)){
+  tvar <- names(imp)[i]
+  if(imp[tvar] < imp_cut){i <- i +1; next}
+  tcor <- cordat[which(rownames(cordat) %in% names(imp)[1:i]),tvar]
+  tcor <- tcor[-which(rownames(cordat)[rownames(cordat) %in% names(imp)[1:i]] == tvar)]
+  not_retained <- which(!names(tcor) %in% colnames(uncor))
+  if(any(not_retained)){
+    tcor <- tcor[-not_retained]
+  }
+  if(!any(abs(tcor) >= corlim)){
+    uncor[,prog] <- envs[,tvar]
+    colnames(uncor)[prog] <- tvar
+    cat(tvar, "is uncorrelated. Found ", prog, " vars.\n")
+    prog <- prog + 1
+  }
+  i <- i + 1
+}
+uncor <- uncor[,-c(prog:ncol(uncor))]
+uncor <- uncor[match(envs$group, rownames(afm)),]
+
+
+ggcorrplot::ggcorrplot(cordat,
+  p.mat = ggcorrplot::cor_pmat(as.data.frame(bioclim)[,colnames(bioclim) %in% nns]), method = "circle", 
+                       show.diag = FALSE, sig.level = 0.05, hc.order = TRUE, type = "upper", outline.color = "white", insig = "blank")
+
+ggcorrplot::ggcorrplot(cor(as.data.frame(bioclim)[,colnames(bioclim) %in% colnames(uncor)]),
+  p.mat = ggcorrplot::cor_pmat(as.data.frame(bioclim)[,colnames(bioclim) %in% colnames(uncor)]), method = "circle", 
+                       show.diag = FALSE, sig.level = 0.05, hc.order = TRUE, type = "upper", outline.color = "white", insig = "blank")
+
+
+imppd[,retained := variable %in% colnames(uncor)]
+FS4 <- ggplot(imppd[-which(variable %in% c(paste0("MEM", 1:3), paste0("PC", 1:3)))], aes(x = variable, y = value, color = retained, fill = retained)) + geom_boxplot() + theme_bw() +
+  khroma::scale_color_highcontrast() +
+  scale_fill_manual(values = alpha(khroma::color("highcontrast")(2), .3)) +
+  xlab("Environmental Variable") + ylab("Gradient Forest Importance") +
+  theme(axis.text.x = element_text(angle = 90, vjust = .5))
+ggsave("../../results/GRSP/Figures/Figure_S4.pdf", FS4, height = 7, width = 10)
+```
+
+
+## condition variables
+Set up conditioning varaibles. Two possible ways to run this:
+
+1. Condition on PCAs and mems.
+2. Condition only on mems which significantly predict the PCA.
+
+The former is typical and probably better, but the code to make both conditioning
+sets is here.
+```{r}
+gd <- as.data.frame(groups$simplified[,c("Long", "Lat")])
+gd <- sf::st_as_sf(gd, coords = c("Long", "Lat"))
+sf::st_crs(gd) <- sf::st_crs(background)
+
+# spatial distance matrix via geosphere
+gd_sam <- sample.meta(d_neut)[,c("Long", "Lat")]
+gd_sam <- sf::st_as_sf(gd_sam, coords = c("Long", "Lat"))
+sf::st_crs(gd_sam) <- sf::st_crs(background)
+gd_sam <- geosphere::distm(as(gd_sam, "Spatial"), fun = geosphere::distHaversine)
+gd_sam <- as.dist(gd_sam)
+
+# MEMs with adespatial
+mem1 <- adespatial::dbmem(gd_sam, MEM.autocor =  "all")
+# adespatial::moran.randtest(mem1)
+
+# PCA
+PCA <- plot_clusters(d_neut, "spatial_group", simplify_output = TRUE)
+
+# mems predicting pca
+mem_rda <- vegan::rda(PCA$pca$data[,c("PC1", "PC2", "PC3")] ~ ., as.data.frame(mem1[,1:10]))
+mem_rda_full <- vegan::rda(PCA$pca$data[,c("PC1", "PC2", "PC3")] ~ 1, as.data.frame(mem1[,1:10]))
+selmem <- vegan::ordiR2step(mem_rda_full, mem_rda, Pin = .01)
+selmem <- names(selmem$terminfo$ordered)
+
+# extract envs per sample
+envs_sam <- bigclim[,which(colnames(bigclim) %in% c("BGP_ID", colnames(uncor)))]
+envs_sam <- envs_sam[match(sample.meta(d)$BGP_ID, envs_sam$BGP_ID),]
+envs_sam <- as.data.frame(envs_sam[,which(colnames(envs_sam) %in% colnames(uncor))])
+envs_sam <- as.matrix(envs_sam[,-ncol(envs_sam)])
+
+corselmem <- cor(mem1[,selmem], envs_sam) # remove any correlated
+corselmem <- rownames(corselmem)[which(rowSums(abs(corselmem) >= 0.7) > 0)]
+uncorselmem <- mem1[,selmem]
+uncorselmem <- as.data.frame(uncorselmem)[,-which(colnames(uncorselmem) %in% corselmem), drop = FALSE]
+
+# plot correlations between PCs and MEMs (not much!)
+# psych::pairs.panels(cbind(PCA$pca$data[,paste0("PC", 1:5)], as.matrix(uncorselmem)))
+
+```
+
+
+## run an RDA on the envs vs the genetics w/ conditioning
+Change the `cond_type` arg to "full" to do conditioning option 1 or "mem_only" for option 2.
+```{r}
+# change-- was doing Z2 only, was the uncorrelated, selected MEMs
+set.seed(2312) # for the interpolation of missing data
+sn <- format_snps(d, "sn")
+sn <- sn[,-which(colnames(sn) %in% colnames(snp.meta(d)))]
+st <- t(sn) # inds as rows
+
+cond_type <- "full"
+
+if(cond_type == "full"){
+  Z1 <- as.matrix(PCA$pca$data[,paste0("PC", c(1, 3, 4))])
+  Z2 <- as.matrix(mem1[,1:3])
+  pRDA_env <- vegan::rda(X = as.matrix(st), 
+                         Y = envs_sam, 
+                         Z = cbind(Z2, Z1))
+}
+if(cond_type == "mem_only"){
+  Z2 <- as.matrix(uncorselmem)
+  Z2 <- as.matrix(mem1[,selmem])
+  
+  pRDA_env <- vegan::rda(X = as.matrix(st), 
+                         Y = envs_sam, 
+                         Z = Z2)
+}
+
+
+
+
+
+
+TAB_var_inds <- as.data.frame(scores(pRDA_env, choices=c(1:4), display="bp"))
+
+rda_pd <- as.data.frame(vegan::scores(pRDA_env, display = "sites", scaling = "none"))
+rda_pd$spatial_group <- PCA$pca$data$spatial_group
+rda_pd$state <- sample.meta(d)$State
+perc <- round(100*(summary(pRDA_env)$cont$importance[2,]), 2)
+perc <- perc[grep("RDA", names(perc))]
+
+# ggplot(rda_pd, aes(x = RDA1, y = RDA2, color = state)) + geom_point() +
+#   geom_segment(data = TAB_var, aes(xend=RDA1, yend=RDA2, x=0, y=0), 
+#                colour="black", size=0.15, linetype=1, arrow=arrow(length = unit(0.02, "npc"))) +
+#   geom_text(data = TAB_var, aes(x=1.1 * RDA1, y=1.1 * RDA2, label = row.names(TAB_var)), size = 2.5,
+#             inherit.aes = FALSE) +
+#   theme_bw() +
+#   khroma::scale_color_batlow(discrete = TRUE)
+
+```
+
+## Sig associated
+Determine signficantly associated SNPs
+```{r}
+adpt <- rdadapt::rdadapt(pRDA_env, K = 4)
+adpt$p.adjust <- p.adjust(adpt$p.values, method = "BY")
+# sum(adpt$p.adjust <= 0.05) / nrow(adpt)
+```
+
+## RDA plot of loci, highlighting sigs
+Note that the RDA lines often extend way past the SNPs or vice versa, so they are drawn down shorter here for plotting.
+```{r}
+rda_pd_SNP <- as.data.frame(vegan::scores(pRDA_env, display = "species", scaling = "none", choices = c(1:length(perc))))
+rda_pd_SNP$outlier <- p.adjust(adpt$p.values, method = "BY") <= 0.05
+rda_pd_SNP$p <- p.adjust(adpt$p.values, method = "BY")
+TAB_var <- as.data.frame(scores(pRDA_env, choices=c(1,2,3,4), display="bp")) # pull the biplot scores
+adj_tab_var <- TAB_var
+# draw the edges down so that they don't go way past the SNPs
+limits <- list(RDA1 = abs(range(rda_pd_SNP$RDA1))*1.1, 
+               RDA2 = abs(range(rda_pd_SNP$RDA2))*1.1,
+               RDA3 = abs(range(rda_pd_SNP$RDA3))*1.1,
+               RDA4 = abs(range(rda_pd_SNP$RDA4))*1.1)
+new_length <- max(unlist(limits))
+for(i in 1:nrow(TAB_var)){
+  theta <- atan(abs(TAB_var[i,2])/abs(TAB_var[i,1]))
+  adj_tab_var[i,2] <- new_length*sin(theta) * sign(TAB_var[i,2])
+  adj_tab_var[i,1] <- new_length*cos(theta) * sign(TAB_var[i,1])
+}
+
+rda_pd_SNP <- as.data.table(rda_pd_SNP)
+# sd loading on axes
+for(i in 1:length(perc)){
+  col <- paste0("RDA", i)
+  data.table::set(rda_pd_SNP, j = paste0("SD_RDA", i), 
+                  value = unlist(rda_pd_SNP[,..col])/sd(unlist(rda_pd_SNP[,..col])))
+}
+rda_pd_SNP[,high_sd := abs(SD_RDA1) >= 5 | abs(SD_RDA2) >= 5]
+```
+
+# PCAs on significant SNPs only for adaptive units
+Select the significant SNPs. Only need to run once:
+```{r,eval=FALSE}
+# pick out adaptive SNPs
+adptv <- which(adpt$p.adjust <= 0.05)
+d_adptv <- d[adptv,]
+saveRDS(d_adptv, "../../data/second_run/adptv_loci.RDS")
+d_adptv <- readRDS("../../data/second_run/adptv_loci.RDS")
+# plinkfile <- paste0("../../data/second_run/plink_adptv")
+# format_snps(d_adptv, "plink", "State", outfile = plinkfile, chr = "CHROM")
+```
+
+# PCAs
+```{r}
+pca <- plot_clusters(d, "State")
+
+pca_adptv <- plot_clusters(d_adptv, "State")
+
+d_neut_no_out <- which(snpR:::.paste.by.facet(snp.meta(d_neut), c("CHROM", "position"), sep = "_") %in%
+                       snpR:::.paste.by.facet(snp.meta(d_adptv), c("CHROM", "position"), sep = "_"))  
+pca_neut <- plot_clusters(d_neut[-d_neut_no_out,], "State")
+
+```
+
+# RDA
+```{r}
+rda_pd$state[rda_pd$state == "Alberta"] <- "AB"
+rda_pd$state <- factor(rda_pd$state, levels = color_tab[,1])
+
+F1C <- ggplot(rda_pd, aes(x = RDA1, y = RDA2, color = state)) + geom_point(size = 3) +
+  geom_segment(data = TAB_var_inds, aes(xend=RDA1, yend=RDA2, x=0, y=0), 
+               colour="black", size=0.15, linetype=1, arrow=arrow(length = unit(0.02, "npc"))) +
+  geom_text(data = TAB_var, aes(x=1.1 * RDA1, y=1.1 * RDA2, label = row.names(TAB_var)), size = 2.5,
+            inherit.aes = FALSE) +
+  theme_bw() +
+  khroma::scale_color_batlow(discrete = TRUE) +
+  xlab(paste0("RDA1(", perc[1], "%)")) +
+  ylab(paste0("RDA2(", perc[2], "%)")) +
+  guides(color = guide_legend(title = "State"))
+```
+
+
+#  Figure S3
+This figure includes: A) PCA, B) PCA-neutral only, C) RDA, D) PCA-adaptive only
+PCA for neutral SNPs.
+```{r}
+# PCA -- all
+Wcols <- colorRampPalette(c("#82a0c5", "#001431"))(8)
+
+col_tab <- data.frame(State = c("AZ", "AB", "MT", "CO", "ND", "SD", "KS",
+                                "MN",  "MD", "GA", "FL"),
+                      color = c(Wcols, colorjam::blend_colors(c("#036D83FF", "#DDAA33")),
+                                "#DDAA33", "#BB5566"))
+
+# all sites
+FS3alld <- pca$data$pca
+FS3alld$State[FS3alld$State == "Alberta"] <- "AB"
+FS3alld$State <- factor(FS3alld$State, levels = col_tab[,1])
+
+FS3all <- ggplot(FS3alld, aes(x = PC1, y = PC2, color = State)) +
+  geom_point(size = 3) +
+  theme_bw() +
+  scale_color_manual(values = col_tab[,2]) +
+  xlab(paste0("PC1 (", pca$pca_loadings[1], "%)")) +
+  ylab(paste0("PC2 (", pca$pca_loadings[2], "%)"))
+
+# PCA -- neutral
+
+##plot
+FS3nd <- pca_neut$data$pca
+FS3nd$State[FS3nd$State == "Alberta"] <- "AB"
+FS3nd$State <- factor(FS3nd$State, levels = col_tab[,1])
+
+FS3n <- ggplot(FS3nd, aes(x = PC1, y = PC2, color = State)) +
+  geom_point(size = 3) +
+  theme_bw() +
+  scale_color_manual(values = col_tab[,2]) +
+  scale_x_reverse() +
+  scale_y_reverse() +
+  xlab(paste0("PC1 (", pca_neut$pca_loadings[1], "%)")) +
+  ylab(paste0("PC2 (", pca_neut$pca_loadings[2], "%)"))
+
+# RDA
+rda_pd$state[rda_pd$state == "Alberta"] <- "AB"
+rda_pd$state <- factor(rda_pd$state, levels = col_tab[,1])
+
+FS3RDA <- ggplot(rda_pd, aes(x = RDA1, y = RDA2, color = state)) + geom_point(size = 3) +
+  geom_segment(data = TAB_var_inds, aes(xend=RDA1, yend=RDA2, x=0, y=0), 
+               colour="black", size=0.15, linetype=1, arrow=arrow(length = unit(0.02, "npc"))) +
+  geom_text(data = TAB_var, aes(x=1.1 * RDA1, y=1.1 * RDA2, label = row.names(TAB_var)), size = 2.5,
+            inherit.aes = FALSE) +
+  theme_bw() +
+  scale_color_manual(values = col_tab[,2]) +
+  xlab(paste0("RDA1(", perc[1], "%)")) +
+  ylab(paste0("RDA2(", perc[2], "%)")) +
+  guides(color = guide_legend(title = "State"))
+
+# PCA -- adaptive
+FS3ad <- pca_adptv$data$pca
+FS3ad$State[FS3ad$State == "Alberta"] <- "AB"
+FS3ad$State <- factor(FS3ad$State, levels = col_tab[,1])
+
+FS3a <- ggplot(FS3ad, aes(x = PC1, y = PC2, color = State)) +
+  geom_point(size = 3) +
+  theme_bw() +
+  scale_color_manual(values = col_tab[,2]) +
+  scale_y_reverse() +
+  xlab(paste0("PC1 (", pca_adptv$pca_loadings[1], "%)")) +
+  ylab(paste0("PC2 (", pca_adptv$pca_loadings[2], "%)"))
+
+
+FS3p <- plot_grid(FS3all + guides(color = "none") + ggtitle("A"), 
+                  FS3n + guides(color = "none")+ ggtitle("B"),
+                  FS3RDA + guides(color = "none")+ ggtitle("C"), 
+                  FS3a + guides(color = "none")+ ggtitle("D"),
+                  nrow = 2,
+                  align = "brtl", axis = "hv")
+FS3 <- plot_grid(FS3p,
+                 ggpubr::get_legend(FS3all),
+                 nrow = 1, rel_widths = c(1, .1))
+
+ggsave("../../paper/Figures/Figure_S3.pdf", height = 8, width = 12)
+```

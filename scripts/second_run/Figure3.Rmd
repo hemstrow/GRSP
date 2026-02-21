@@ -1,0 +1,226 @@
+---
+title: "GONE"
+output: html_document
+date: "2025-07-13"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE); library(ggplot2); library(data.table);
+library(cowplot)
+```
+
+# read in GONE results and metadata
+
+```{r}
+files <- list.files("../../results/GRSP/GONE/", full.names = TRUE)
+
+dat <- lapply(files, fread, header = FALSE)
+names(dat) <- files
+dat <- rbindlist(dat, idcol = "run")
+
+dat$pop <- gsub("_GONE_.+txt", "", gsub(".+/", "", dat$run))
+dat$run <- gsub(".+_r", "", dat$run)
+dat$run <- gsub("\\.txt", "", dat$run)
+dat$run <- as.numeric(dat$run)
+colnames(dat)[2:3] <- c("generation", "Ne")
+dat <- dat[,c(1,4,2,3)]
+# dat <- dat[dat$generation <= 150,]
+
+dat[,mean := mean(Ne), by = .(generation, pop)]
+dat[,lower_confint := t.test(Ne)$conf.int[1], by = .(generation, pop)]
+dat[dat$lower_confint < 0]$lower_confint <- 1
+dat[,upper_confint := t.test(Ne)$conf.int[2], by = .(generation, pop)]
+dat[,median_Ne := median(Ne), by = .(generation, pop)]
+dat[,lower := quantile(Ne, .025), by = .(generation, pop)]
+dat[,upper := quantile(Ne, .975), by = .(generation, pop)]
+# dat <- unique(dat[,c("generation", "median_Ne", "lower", "upper", "pop")])
+dat[,group := gsub("sg_", "", pop)]
+
+# read in metadata
+meta <- fread("../../data/metadata/GONE_popfiles/popkey.txt")
+background <- rnaturalearth::ne_states(country = c("United States of America", "Canada", "Mexico"), returnclass = 'sf')
+meta$State <- c("Kansas", "North Dakota", "Wyoming", "Arizona", "Florida", "Georgia", "Maryland")
+ggplot() + geom_sf(data = background) + geom_point(data = meta, aes(x = Long, y = Lat, color = State))
+meta <- rbind(meta, data.table(group = "W", Long = NA, Lat = NA, med_year = 2023, State = "Western"))
+
+dat <- merge(dat, meta, by = "group")
+dat[,gL := 2.5]
+dat[State == "Florida", gL := 2.9]
+dat[,Year := med_year - gL*(generation - 1)]
+
+dat[,Population := ifelse(State == "Florida", "Florida",
+                  ifelse(State == "Georgia", "Southeastern",
+                         ifelse(State == "Maryland", "Northeastern Admixed",
+                                "Central")))]
+
+
+options(scipen = 999)
+
+
+
+```
+# Generate plot-ready data
+```{r}
+dat <- dat[State %in% c("Western", "Georgia", "Maryland", "Florida"),]
+
+ud <- unique(dat[,.(generation, State, median_Ne, Year, Population, lower, upper, mean, lower_confint, upper_confint)])
+dat$Type <- "Genetic"
+
+
+yrange <- range(dat[Year >= 1759,]$Ne) # 1759
+xp <- max(log10(yrange[2])*.05, log10(yrange[1])*.05)
+
+
+colors <- khroma::color("highcontrast")(3)
+colors <- c("#007d88", colors[2:3])
+admix_color <- colorjam::blend_colors(c(colors[c(1,2)]))
+c("#007d88", "#DDAA33", "#BB5566", "#7E9960FF")
+colors <- c(colors, admix_color)[c(1,3,4,2)]
+
+
+```
+# Pull in BBS summaries
+From Jim's spatial models for each Population:
+```{r}
+bbs <- fread("../../data/second_run/GRSP_n_out.csv")
+bbs_means <- bbs[,.(year, Georgia_Nmn, MD_admixed_Nmn, West_Nmn)]
+bbs_min <- bbs[,.(year, Georgia_N025, MD_admixed_N025, West_N025)]
+bbs_max <- bbs[,.(year, Georgia_N975, MD_admixed_N975, West_N975)]
+
+bbs_means <- melt(bbs_means, id.vars = "year")
+bbs_min<- melt(bbs_min, id.vars = "year")
+bbs_max<- melt(bbs_max, id.vars = "year")
+
+bbs_means$variable <- gsub("_.+", "", bbs_means$variable)
+bbs_min$variable <- gsub("_.+", "", bbs_min$variable)
+bbs_max$variable <- gsub("_.+", "", bbs_max$variable)
+
+bbs <- merge(bbs_means, bbs_min, by = c("year", "variable"))
+bbs <- merge(bbs, bbs_max, by = c("year", "variable"))
+bbs[variable == "MD", variable := "Northeastern Admixed"]
+bbs[variable == "Georgia", variable := "Southeastern"]
+bbs[variable == "West", variable := "Central"]
+colnames(bbs) <- c("Year", "Population", "count", "lower", "upper")
+
+yrangebbs <- range(c(bbs[Year >= 1759,]$count, bbs[Year >= 1759,]$lower, bbs[Year >= 1759,]$upper))
+xpbbs <- max(log10(yrangebbs[2])*.05, log10(yrangebbs[1])*.05)
+```
+
+
+
+# generate the plots - GONE
+```{r}
+pe_med <- ggplot(ud[Year >= 1759,], # the prior setting is 100 gens back in the oldest sample group
+                 aes(x = Year, y = log10(median_Ne), 
+                     ymin = log10(lower), ymax = log10(upper), 
+                     color = Population, fill = Population, group = State)) + 
+    geom_line(data = dat[generation <= 100,],
+              aes(x = Year, y = log10(Ne), color = Population, group = interaction(run, State)), alpha = .1, inherit.aes = FALSE) +
+  geom_line() +
+  geom_ribbon(aes(color = NULL), alpha = .15) + 
+  geom_line(aes(y = log10(lower)), linetype = "dashed") +
+  geom_line(aes(y = log10(upper)), linetype = "dashed") +
+  geom_rect(fill = NA, color = "black", linetype = "dashed",
+            xmin = 1980, xmax = max(dat$Year), ymin = min(log10(dat$Ne))  - xp, ymax = max(log10(dat$Ne))+ xp*.9) +
+  theme_bw() +
+  xlab("Year") +
+  ylab(expression(log[10]*(Median * ' ' * N[e]))) +
+  scale_y_continuous(limits = log10(yrange) + c(-xp, xp), expand = c(0,0)) +
+  theme(panel.grid.minor.y = element_blank()) +
+  scale_color_manual(values = colors) +
+  scale_fill_manual(values = colors) + 
+  scale_x_continuous(expand = c(0,0)) +
+  theme(axis.text = element_text(size = 18), 
+        axis.title = element_text(size = 20), 
+        legend.text = element_text(size = 18),
+        axis.line = element_line(),
+        legend.title = element_text(size = 20),
+        panel.border = element_blank(),
+        axis.text.x = element_text(size = 18, angle = 90, vjust = .5),
+        strip.background = element_blank(),
+        strip.text = element_text(size = 20))
+
+pe_med_recent <- ggplot(ud[generation <= 100 & Year > 1980,], 
+                 aes(x = Year, y = log10(median_Ne), 
+                     ymin = log10(lower), ymax = log10(upper), 
+                     color = Population, fill = Population, group = State)) + 
+    geom_line(data = dat[generation <= 100 & Year > 1980,], aes(x = Year, y = log10(Ne), color = Population, 
+                                                                group = interaction(run, State)), alpha = .1, inherit.aes = FALSE) +
+  geom_line() +
+  geom_ribbon(aes(color = NULL), alpha = .15) + 
+  geom_line(aes(y = log10(lower)), linetype = "dashed") +
+  geom_line(aes(y = log10(upper)), linetype = "dashed") +
+  theme_bw() +
+  xlab("Year") +
+  ylab(expression(log[10]*(Median * ' ' * N[e]))) +
+  theme(panel.grid.minor.y = element_blank()) +
+  scale_y_continuous(limits = log10(yrange) + c(-xp, xp), expand = c(0,0)) +
+  scale_x_continuous(expand = c(0,0), breaks = seq(1980, 2020, by = 5)) +
+  scale_color_manual(values = colors) +
+  scale_fill_manual(values = colors) + 
+  theme(axis.text = element_text(size = 18), 
+        axis.title = element_text(size = 20), 
+        legend.text = element_text(size = 18),
+        legend.title = element_text(size = 20),
+        axis.text.x = element_text(size = 18, angle = 90, vjust = .5),
+        axis.text.y = element_blank(),
+        axis.title.y = element_blank(),
+        axis.line.x = element_line(),
+        axis.line.y = element_line(),
+        panel.border = element_blank(),
+        axis.ticks.y = element_blank(),
+        strip.background = element_blank(),
+        strip.text = element_text(size = 20))
+
+p <- plot_grid(plot_grid(pe_med + guides(color = "none", fill = "none"),
+                         pe_med_recent + guides(color = "none", fill = "none"), 
+                         nrow = 1),
+               ggpubr::get_legend(pe_med),
+               rel_widths = c(1, .2))
+
+```
+
+# plot BBS
+```{r}
+
+pe_BBS <- ggplot(bbs, # the prior setting is 100 gens back in the oldest sample group
+                 aes(x = Year, y = count, 
+                     ymin = lower, ymax = upper, 
+                     color = Population, fill = Population, group = Population)) + 
+  geom_line() +
+  geom_ribbon(aes(color = NULL), alpha = .15) + 
+  geom_line(aes(y = lower), linetype = "dashed") +
+  geom_line(aes(y = upper), linetype = "dashed") +
+  geom_rect(fill = NA, color = "black", linetype = "dashed",
+            xmin = 1980, xmax = max(dat$Year), ymin = min(bbs$lower)  - xpbbs, ymax = max(bbs$upper)+ xpbbs*.9) +
+  theme_bw() +
+  xlab("Year") +
+  ylab("Abundance") +
+  scale_y_continuous(limits = yrangebbs + c(-xpbbs, xpbbs), expand = c(0,0)) +
+  theme(panel.grid.minor.y = element_blank()) +
+  scale_color_manual(values = colors[-3]) +
+  scale_fill_manual(values = colors[-3]) + 
+  scale_x_continuous(expand = c(0,0)) +
+  theme(axis.text = element_text(size = 18), 
+        axis.title = element_text(size = 20), 
+        legend.text = element_text(size = 18),
+        axis.line = element_line(),
+        legend.title = element_text(size = 20),
+        panel.border = element_blank(),
+        axis.text.x = element_text(size = 18, angle = 90, vjust = .5),
+        strip.background = element_blank(),
+        strip.text = element_text(size = 20),
+        legend.position = "none")
+
+pf <- plot_grid(pe_med + guides(color = "none", fill = "none") + ggtitle("A"),
+                pe_med_recent + guides(color = "none", fill = "none") + ggtitle("B"),
+                pe_BBS + ggtitle("C"),
+                ggpubr::get_legend(pe_med))
+```
+
+
+```{r}
+ggsave("../../paper/Figures/Figure3.pdf", height = 7, width = 12)
+
+```
+

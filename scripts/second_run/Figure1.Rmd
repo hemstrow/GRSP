@@ -1,0 +1,467 @@
+---
+title: "Figure1re"
+output: html_document
+date: "2025-09-23"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(snpR); library(ggplot2); library(sf); library(OriGen); library(cowplot)
+source("../genoscape_func.R");
+color_tab <- data.frame(state = c("AB", "AZ", "CO", "KS", "MN", "MT", "ND", "SD", "FL", "MD", "GA"),
+                        color = c(khroma::color("batlow")(11)))
+base_colors <- khroma::color("highcontrast")(3)
+base_colors <- c("#007d88", base_colors[2:3])
+```
+Import the pre-processed data (for the metadata)
+
+```{r}
+# d <- readRDS("../../data/GRSP_spatial_group_afm.RDS")
+# d <- d$d
+```
+
+Import the q matrix and make the genoscape plot.
+
+```{r}
+# q <- fread("../../results/pcangsd/second_run/pcangsd_k3.admix.3.Q")
+# 
+# meta <- sample.meta(d)
+# coords <- sf::st_as_sf(meta, coords = c("Long", "Lat"))
+background <- rnaturalearth::ne_states(country = c("United States of America", "Canada", "Mexico", "Guatemala", "Panama", "Belize", "Nicaragua", "Costa Rica", "Honduras", "El Salvador",
+                                                   "Cuba", "Puerto Rico", "Haiti", 
+                                                   "Dominican Republic", "Jamaica", "Cayman Islands"), 
+                                       returnclass = 'sf')
+
+range <- sf::st_read("../../data/graspa_range_2022/graspa_range_2022.gpkg")
+range <- range[range$season == "breeding",]
+range <- sf::st_transform(range, sf::st_crs(background))
+range <- sf::st_as_sf(range)
+range <- st_crop(range,  c(xmin = -140, xmax = -65, ymin = 23, ymax = 60))
+
+
+
+
+d_all <- readRDS("../../data/second_run/pass-maf-0_maf0.05_concat_minGP0.95_lmiss_0.9.recode_hfhet0.55_all_snpR.RDS")
+bad <- which(is.na(sample.meta(d_all)$Long))
+bad <- c(bad, which(sample.meta(d_all)$BGP_ID == "22N12084")) # remove outlier FL sample
+if(length(bad) > 0){
+  d_all <- d_all[,-bad]
+}
+
+meta_all <- sample.meta(d_all)
+coords_all <- sf::st_as_sf(meta_all, coords = c("Long", "Lat"))
+st_crs(coords_all) <- st_crs(background)
+
+
+q <- fread("../../results/pcangsd/second_run/pcangsd_incsmall_k4.admix.4.Q")
+facets <- sample.meta(d_all)$State
+facets <- gsub("Alberta", "AB", facets)
+facets <- gsub("Saskatchewan", "SK", facets)
+
+qm <- as.matrix(q)
+qm[,3] <- qm[,3] + qm[,4]
+qm <- qm[,1:3]
+qm <- qm[,c(3,2,1)]
+res <- plot_genoscape(as.matrix(qm),
+                      coords = coords_all,
+                      alpha_cut = .8, 
+                      # cluster_names = c("Western","Southeastern", "Florida"),
+                      alpha_cut_low = .44, 
+                      alpha_scale = 3,  background = background,
+                      dist_max_penalty = 0, buffer_dist = 5e5,
+                      range = range, resolution = c(1500, 1500), 
+                      palette = base_colors, pure_color_cut = .55,
+                      plot_limits = list(y = c(23, 60), x = c(-140, -65)))
+saveRDS(res, "../../genoscape_q4merged_all_nodistpen.RDS")
+coords_all$State[coords_all$State == "Alberta"] <- "AB"
+coords_all$State <- factor(coords_all$State, levels = color_tab[,1])
+
+# inset <- res$plot + coord_sf(xlim = c(-85, -78), ylim = c(24, 34)) +
+#   theme_void() + guides(fill = "none", color = "none") +
+#   # geom_point(sample.meta(dm), mapping = aes(x = Long, y = Lat, color = State), size = 2) +
+#   theme(panel.border = element_rect(color = "black", fill = NA),
+#         panel.grid = element_blank(),
+#         plot.background = element_rect(fill = "white")) +
+#   khroma::scale_color_batlow(discrete = TRUE)
+# 
+# bottom_plot <- res$plot +
+#   geom_sf(data = background, fill = NA, color = alpha("black", .25)) +
+#   guides(fill = guide_legend(title = "Conservation Unit", order = 1),
+#          color = guide_legend(nrow = 1, order = 2)) +
+#   # geom_sf(data = coords, color = "black") +
+#   coord_sf(xlim = c(-140, -65), ylim = c(23, 60)) +
+#   xlab("Longitude") + ylab("Latitude") +
+#   geom_rect(aes(xmin = -85, xmax = -78, ymin = 24, ymax = 34), linetype = "dashed", fill = NA, color = "black") +
+#   theme(legend.position = "bottom", 
+#         legend.direction = "horizontal", 
+#         legend.title.position = "top",
+#         legend.title = element_text(hjust = .5))
+# 
+# F1L <- ggpubr::get_legend(bottom_plot)
+```
+# Connectivity and winter birds
+
+```{r}
+# pull in metadata
+meta_wgsassign <- fread("../../data/metadata/second_round_meta.txt")
+header <- readLines("../../data/metadata/assignment_all_samps_header.txt")
+header <- strsplit(header, "\t")
+header <- unlist(header)
+header <- header[-c(1:9)]
+
+
+metas <- data.table(vcf = header)
+metas <- merge(metas, meta_wgsassign, by.x = "vcf", by.y = "sample", sort = FALSE)
+
+
+metas[,class := ifelse(metas$breeding_call == "nonbreeding", "UNK",
+                       ifelse(metas$State == "FL", "FL",
+                              ifelse(metas$State == "GA", "GA",
+                                     "WE")))]
+
+metas$samp_num <- 0:(nrow(metas) - 1)
+metas <- metas[-which(breeding_call == "KY_old_unsure"),]
+
+unk_samples <- metas[which(class == "UNK"),]
+unk_samples[,Ind := paste0("Ind", samp_num)]
+
+# read the results for each parition
+LF <- list.files("../../results/GRSP/WGSassign/unknowns/", "pop_like", full.names = TRUE)
+LFl <- vector("list", length(LF))
+for(i in 1:length(LFl)){
+  LFl[[i]] <- fread(LF[i], header = FALSE)
+  names_file <- gsub("unknown_assignments\\.pop_like", "breeders_af.pop_names", LF[i])
+  colnames(LFl[[i]]) <- fread(names_file, header = FALSE)[[1]]
+  LFl[[i]] <- cbind(unk_samples, LFl[[i]])
+  LFl[[i]][,partition := gsub(".+inds_", "", gsub("_unknown_assignments.+", "", LF[i]))]
+}
+LFl <- rbindlist(LFl)
+
+LFl <- melt(LFl[,.(vcf, Lat, Long, FL, GA, WE, State, partition)], 
+            id.vars = c("vcf", "Lat", "Long", "State", "partition"), 
+            value.name = "AssignedLike",
+            variable.name = "AssignedPop")
+
+LFl <- LFl[,AssignedProb := round(exp(AssignedLike - max(AssignedLike)) / sum(exp(AssignedLike - max(AssignedLike))),2 ),
+           by = c("vcf", "partition")]
+
+LFsum <- LFl[,list(prop_assigned = sum(AssignedProb)/length(unique(LFl$partition))),
+             by = .(vcf, State, Lat, Long, AssignedPop)]
+
+LFsumd <- dcast(LFsum,  vcf + State + Lat + Long ~ AssignedPop, value.var = "prop_assigned")
+LFsum <- LFsum[-which(LFsum$prop_assigned == 0),]
+```
+
+# Stitch together the whole plot
+```{r}
+# colors for winter points
+winter_points <- data.table(sample = unique(LFsum$vcf),
+                            Lat = 0,
+                            Long = 0,
+                            color = "")
+for(i in 1:nrow(winter_points)){
+  td <- LFsum[vcf == winter_points$sample[i]]
+  
+  alphs <- numeric(3)
+  if(any(td$AssignedPop == "WE")) alphs[1] <- td[AssignedPop == "WE",]$prop_assigned
+  if(any(td$AssignedPop == "GA")) alphs[2] <- td[AssignedPop == "GA",]$prop_assigned
+  if(any(td$AssignedPop == "FL")) alphs[3] <- td[AssignedPop == "FL",]$prop_assigned
+  alph_colors <- unlist(lapply(1:3, function(x){
+    alpha(base_colors[x], alphs[x])
+  }))
+  
+  winter_points[i,color :=
+                  colorjam::blend_colors(alph_colors)]
+  winter_points[i,Lat := td$Lat[1]]
+  winter_points[i,Long := td$Long[1]]
+}
+
+# bring in the tracking data
+tracking <- fread("../../data/Vermont Center for Ecostudies Grasshopper Sparrow Migration Project.csv")
+tracking <- tracking[-which(is.na(`location-long`) | is.na(`location-lat`)),]
+tracking <- dplyr::arrange(tracking, `tag-local-identifier`, timestamp)
+tracking[,source := rowid(`tag-local-identifier`) == 1]
+tracking[,dest := month(timestamp) == 12]
+dests <- copy(tracking[which(dest),])
+dests[,c("dest_long", "dest_lat") := as.list(geosphere::geomean(.SD)), .SDcols = c("location-long", "location-lat"), by = `tag-local-identifier`]
+# ggplot() + 
+#   geom_sf(data = background) + 
+#   geom_point(data = dests, 
+#              aes(y = `location-lat`, x = `location-long`, color = `tag-local-identifier`), 
+#              alpha = .1) + 
+#   geom_point(data = unique(dests[,.(`tag-local-identifier`, `dest_lat`, `dest_long`)]), 
+#              aes(x = dest_long, y = dest_lat, color = `tag-local-identifier`), 
+#              size = 3, shape = 17) +
+#   khroma::scale_color_batlow(discrete = TRUE)
+dests <- unique(dests[,.(`tag-local-identifier`, `dest_lat`, `dest_long`)])
+colnames(dests) <- c("tag-local-identifier", "location-lat", "location-long")
+dests$source <- "dest"
+tracking <- tracking[which(source),]
+tracking$source <- NULL
+tracking$source <- "source"
+tracking <- rbind(tracking[,c("tag-local-identifier", "location-lat", "location-long", "source")], dests)
+
+tracking <- dcast(tracking[,.(`location-lat`, `location-long`,
+                              source, `tag-local-identifier`)], 
+                  `tag-local-identifier` ~ source, 
+                  value.var = c("location-lat", "location-long"))
+# tracking <- st_as_sf(tracking, coords = c("location-long_source", "location-lat_source"),
+#                      crs = st_crs(background))
+# tracking <- tracking[`location-lat_source` <= 40 & `location-long_source` >= -90,]
+tracking <- tracking[which(`location-long_source` <= -72),] # we don't know which genetic pop NY samples are from...
+# ggplot() + geom_sf(data = background) +
+#   geom_segment(data = tracking, aes(x = `location-long_source`, y = `location-lat_source`,
+#                                     xend = `location-long_dest`, yend = `location-lat_dest`))
+tracking_sources <- tracking[,.(`tag-local-identifier`, `location-lat_source`, `location-long_source`)]
+tracking[,color := base_colors[1]]
+tracking[`location-long_source` >= -80, color := colorjam::blend_colors(x = c(base_colors[1], base_colors[2]))]
+tracking <- tracking[,.(`tag-local-identifier`, `location-lat_dest`, `location-long_dest`, color)]
+colnames(tracking) <- colnames(winter_points)
+winter_points$Type <- "Genetic"
+tracking$Type <- "Tracking"
+# tracking <- tracking[-which(Long >= -72),]
+winter_points <- rbind(winter_points, tracking)
+
+samples <- coords_all[,c("BGP_ID")]
+colnames(tracking_sources)[1] <- "BGP_ID"
+samples$Type <- "Genetic"
+tracking_sources$Type <- "Tracking"
+samples <- rbind(samples,
+                 st_as_sf(tracking_sources, coords = c("location-long_source", "location-lat_source"),
+                          crs = st_crs(background)))
+
+# plot -- breeding
+breeding_plot <- ggplot() +
+  ggnewscale::new_scale_fill() +
+  geom_sf(data = range, color = alpha("black", .25)) +
+  geom_tile(data = res$genoscape_scaled, aes(x = x, y = y, fill = color, alpha = alpha_distpen_scale),
+              show.legend = FALSE) +
+  scale_fill_identity() +
+  scale_alpha_identity() +
+  geom_sf(data = samples, aes(shape = Type), size = 2, show.legend = FALSE) +
+  scale_shape_manual(values = c(21,24)) +
+  ggnewscale::new_scale_fill() +
+  geom_col(data = data.frame(BreedingRegion = factor(c("Central", "Southeastern", "Florida"),
+                                                     c("Central", "Southeastern", "Florida")), 
+                             X = min(res$genoscape_scaled$x), 
+                             Y = min(res$genoscape_scaled$y)),
+           aes(x = X, y = Y, fill = BreedingRegion), alpha = 0) + 
+  scale_fill_manual(values = base_colors, 
+                    breaks = c("Central", "Southeastern", "Florida"), 
+                    drop = FALSE) + 
+  guides(fill = guide_legend("Breeding Region", override.aes = list(alpha = 1))) +
+  geom_sf(data = background, fill = NA, color = alpha("black", .25)) +
+  coord_sf(xlim = c(-140, -65), ylim = c(25, 55)) +
+  ggnewscale::new_scale_color() +
+  scale_color_identity() +
+  theme_bw(paper = alpha("black", 0)) +
+  xlab("Longitude") + ylab("Latitude") +
+  theme(legend.position = "bottom", 
+        legend.direction = "horizontal", 
+        panel.background = element_rect(),
+        legend.title.position = "top",
+        legend.title = element_text(hjust = .5),
+        panel.grid = element_line(color = alpha("black", .05)))
+
+inset <- breeding_plot + coord_sf(xlim = c(-86, -79.5), ylim = c(24, 34), expand = FALSE) +
+  theme_void() + guides(fill = "none", color = "none") +
+  theme(panel.border = element_rect(color = "black", fill = NA, linewidth = .8),
+        panel.grid = element_blank(),
+        plot.background = element_rect(fill = "white"))
+
+breeding_plot <- breeding_plot +
+    geom_rect(aes(xmin = -86, xmax = -79.5, ymin = 24, ymax = 34), linetype = "dashed", fill = NA, color = "black")
+
+l <- ggpubr::get_legend(breeding_plot)
+
+map <- ggdraw(breeding_plot + theme(legend.position = "none"))
+
+# non-breeding
+nb_range <- sf::st_read("../../data/graspa_range_2022/graspa_range_2022.gpkg")
+nb_range <- nb_range[nb_range$season == "nonbreeding",]
+nb_range <- sf::st_transform(nb_range, sf::st_crs(background))
+nb_range<- sf::st_as_sf(nb_range)
+
+nb_plot <- ggplot() +
+  geom_sf(data = nb_range, fill = alpha("gray", .3)) +
+  # geom_tile(data = res$genoscape_scaled, aes(x = x, y = y, fill = color, alpha = alpha_distpen_scale),
+  #             show.legend = FALSE) +
+  scale_fill_identity() +
+  scale_alpha_identity() +
+  geom_col(data = data.frame(BreedingRegion = factor(c("Central", "Southeastern", "Florida"),
+                                                     c("Central", "Southeastern", "Florida")), 
+                             X = min(res$genoscape_scaled$x), 
+                             Y = min(res$genoscape_scaled$y)),
+           aes(x = X, y = Y, fill = BreedingRegion), alpha = 0) + 
+  scale_fill_manual(values = c(base_colors), 
+                    breaks = c("Central", "Southeastern", "Florida"), 
+                    drop = FALSE) + 
+  guides(fill = guide_legend("Breeding Region", override.aes = list(alpha = 1))) +
+  geom_sf(data = background, fill = NA, color = alpha("black", .25)) +
+  coord_sf(xlim = c(-126, -73), ylim = c(13, 34.5)) +
+  ggnewscale::new_scale_fill() +
+  geom_jitter(data = dplyr::arrange(winter_points[color != "#036D83FF" & Type == "Genetic",], color),
+              aes(x = Long, y = Lat, fill = color, shape = Type), color = "black",
+              show.legend = FALSE,
+              size = 2, width = .5, height = .5) +
+  # geom_point(data = winter_points, aes(x = min(res$genoscape_scaled$x),
+  #                                      y = min(res$genoscape_scaled$y),
+  #                                      shape = Type),
+  #            alpha = 0) +
+  # ggimage::geom_image(data = winter_points[Type == "Tracking" & color != base_colors[1],], aes(x = Long, y = Lat, image = "~/Github/GRSP/misc/split_triangle.png"), size = .06) +
+  geom_point(data = winter_points[Type == "Tracking" & color == base_colors[1],],
+             aes(x = Long, y = Lat), shape = 24, fill = base_colors[1], color = "black",
+             size = 2) +
+  geom_point(data = winter_points[Type == "Tracking" & color != base_colors[1],], 
+             aes(x = Long, y = Lat,), size = 2, shape = 24, color = "black",
+             fill = colorjam::blend_colors(c(base_colors[1], base_colors[2]))) +
+  guides(shape = guide_legend("Type", override.aes = list(alpha = 1))) +
+  scale_shape_manual(values = c(21,24)) +
+  scale_fill_identity() +
+  theme_bw(paper = alpha("black", 0)) +
+  xlab("Longitude") + ylab("Latitude") +
+  theme(legend.position = "bottom", 
+        legend.direction = "horizontal", 
+        panel.background = element_rect(),
+        legend.title.position = "top",
+        legend.title = element_text(hjust = .5),
+        panel.grid = element_line(color = alpha("black", .05)))
+
+leg <- ggpubr::get_legend(nb_plot)
+
+# grid and inset
+pg <- plot_grid(plot_grid(map + theme(legend.position = "none"), 
+                          nb_plot + theme(legend.position = "none"),
+                          nrow = 1, align = "v", axis = "b"),
+                NULL,
+                leg,
+                ncol = 1, rel_heights = c(1, -.2, .1),
+                align = "h", axis = "trbl") +
+  draw_plot(inset, x = .372, y = 0.298, height = .17, width = .17) +
+  draw_image("../../results/GRSP/BOTW_grsp_no_background.png", x = 0.08, y = 0.3, height = .2, width = .2)
+
+
+save_plot("../../paper/Figures/Figure1_map.pdf", pg, dpi = 1000, base_width = 10, base_height = 5)
+# save_plot("../../genoscape.pdf", pg, base_width = 10, base_height = 5)
+
+```
+Conjoined breeding/nonbreeding plot
+```{r,eval=FALSE}
+# plot -- breeding
+combined_plot <- ggplot() +
+  geom_sf(data = nb_range, fill = alpha("gray", .3)) +
+  ggnewscale::new_scale_fill() +
+  geom_sf(data = range, color = alpha("black", .25)) +
+  geom_tile(data = res$genoscape_scaled, aes(x = x, y = y, fill = color, alpha = alpha_distpen_scale),
+              show.legend = FALSE) +
+  scale_fill_identity() +
+  scale_alpha_identity() +
+  geom_sf(data = samples, aes(shape = Type), size = 2, show.legend = FALSE) +
+  scale_shape_manual(values = c(21,24)) +
+  geom_jitter(data = dplyr::arrange(winter_points[color != "#036D83FF" & Type == "Genetic",], color),
+              aes(x = Long, y = Lat, fill = color, shape = Type), color = "black",
+              show.legend = FALSE,
+              size = 2, width = .5, height = .5) +
+  ggimage::geom_image(data = winter_points[Type == "Tracking" & color != base_colors[1],], aes(x = Long, y = Lat, image = "~/Github/GRSP/misc/split_triangle.png"), size = .026) +
+  geom_point(data = winter_points[Type == "Tracking" & color == base_colors[1],],
+             aes(x = Long, y = Lat), shape = 24, fill = base_colors[1], color = "black",
+             size = 2) +
+    ggnewscale::new_scale_fill() +
+  geom_col(data = data.frame(BreedingRegion = factor(c("Central", "Southeastern", "Florida"),
+                                                     c("Central", "Southeastern", "Florida")), 
+                             X = min(res$genoscape_scaled$x), 
+                             Y = min(res$genoscape_scaled$y)),
+           aes(x = X, y = Y, fill = BreedingRegion), alpha = 0) + 
+  scale_fill_manual(values = base_colors, 
+                    breaks = c("Central", "Southeastern", "Florida"), 
+                    drop = FALSE) + 
+  guides(fill = guide_legend("Breeding Region", override.aes = list(alpha = 1))) +
+  geom_sf(data = background, fill = NA, color = alpha("black", .25)) +
+  coord_sf(xlim = c(-130, -65), ylim = c(13, 55)) +
+  ggnewscale::new_scale_color() +
+  scale_color_identity() +
+  theme_bw(paper = alpha("black", 0)) +
+  xlab("Longitude") + ylab("Latitude") +
+  theme(legend.position = "bottom", 
+        legend.direction = "horizontal", 
+        panel.background = element_rect(),
+        legend.title.position = "top",
+        legend.title = element_text(hjust = .5),
+        panel.grid = element_line(color = alpha("black", .05)))
+
+combined_plot <- plot_grid(combined_plot) +
+  draw_plot(inset, x = 0.69, y = 0.21, height = .3, width = .3) +
+  draw_image("../../results/GRSP/BOTW_grsp_no_background.png", x = 0.15, y = 0.22, height = .3, width = .3)
+
+save_plot("../../paper/Figures/combined_range_map.jpg", combined_plot, dpi = 1000, base_width = 8, base_height = 6)
+
+```
+
+Now do the top panel (the raw structure plot):
+
+```{r}
+
+meta_all <- as.data.table(meta_all)
+meta_all[State == "Saskatchewan", State := "SK"]
+meta_all[State == "Alberta", State := "AB"]
+
+owd <- getwd()
+setwd("../../results/pcangsd/second_run/")
+pcangsdp <- plot_structure("pcangsd_incsmall_k4.admix.4.Q", facet = meta_all$State, k = 4, 
+                           reps = 1, separator_thickness = .1,
+                           facet.order = c("CA", "AZ", "AB", "SK", "MT", "CO", "ND", "SD",
+                                           "KS", "TX", "MN", "TN", "KY", "MD", "GA", "FL"),
+                           alt.palette = c("#BB5566", "#DDAA33","#000b88", "#007d88"),
+                           qsort = 2)
+setwd(owd)
+
+pops <- c("CA", "AZ", "AB", "SK", "MT", "CO", "ND", "SD", "KS", "TX", "MN", "TN", "KY", "MD", "GA", "FL")
+fmt <- sapply(pops, function(x) sum(pcangsdp$plot$data$`meta_all$State` == 
+            x, na.rm = T)/4)
+names(fmt) <- pops
+fmc <- cumsum(fmt)
+fm <- ceiling(c(0, fmc[-length(fmc)]) + fmt/2)
+breaks <- levels(pcangsdp$plot$data$ID)[fm]
+seps <- c(0, fmc) + 0.5
+seps[1] <- -0.5
+
+F1At <- ggplot(pcangsdp$plot$data, aes(ID, Percentage, color = Cluster, 
+                                       fill = Cluster)) + 
+  theme_bw() + 
+  geom_bar(stat = "identity") + 
+  scale_y_continuous(expand = c(0, 0), breaks = c(0.25, 0.5, 0.75)) + 
+  ylab("Cluster Membership Proportion") + 
+  theme(axis.text.x.top = element_text(angle = 90,  vjust = 0.5, size = 9), 
+        axis.title = element_text(size = 12), 
+        strip.background = element_blank(), 
+        strip.text.y = element_blank(),
+        panel.grid = element_blank(), 
+        panel.spacing = unit(0.1, "lines"),
+        axis.title.y = element_blank()) +
+  scale_x_discrete(labels = pops,
+                   breaks = breaks, expand = c(0, 0), 
+                   position = "top") + 
+  geom_vline(xintercept = c(fmc[-length(fmc)]) + 0.5, 
+             color = "white", linewidth = .2) + 
+  xlab("State") +
+  scale_color_manual(values = c("#BB5566", "#DDAA33","#0070aa", "#007d88")) + 
+  scale_fill_manual(values = c("#BB5566", "#DDAA33","#0070aa", "#007d88"))
+
+ggsave("../../paper/Figures/Figure1_top.pdf", F1At + theme(legend.position = "none"),
+       height = 1, width = 8)
+
+```
+
+# SI Figures
+Figure S2 (k 2:6)
+
+```{r}
+owd <- getwd()
+setwd("../../results/pcangsd/second_run/")
+pcangsdp <- plot_structure("pcangsd_incsmall.+Q", facet = meta_all$State, k = 2:6, reps = 1, separator_thickness = .1,
+                           facet.order = c("CA", "AZ", "AB", "SK", "MT", "CO", "ND", "SD", "KS", "TX", "MN", "TN", "KY", "MD", "GA", "FL"), qsort = 1, qsort_K = 3)
+setwd(owd)
+
+pcangsdp$plot + khroma::scale_color_bright() + khroma::scale_fill_bright() + xlab("State")
+```
+

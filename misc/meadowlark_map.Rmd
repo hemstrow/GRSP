@@ -1,0 +1,114 @@
+---
+title: "HOLA maps"
+output: html_document
+date: "2024-10-25"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(data.table); library(ggplot2); library(sf); library(rnaturalearth); library(ebirdst); library(tidyverse); library(igraph)
+
+group_points <- function(x, dist = 100000, by, crs, coords = c("Long", "Lat")){
+  NAs <- which(rowSums(is.na(x[,..coords])) > 0)
+  if(length(NAs) > 0){
+    x <- x[-NAs,]
+  }
+  x.sp <- sf::st_as_sf(x, coords = coords)
+  st_crs(x.sp) <- st_crs(crs)
+  radii <- st_buffer(x.sp, dist = dist) |> st_as_sf()
+  
+  radii$group <- st_intersects(radii, sparse = FALSE) |>
+    graph.adjacency() |>
+    components() |>
+    getElement('membership') |>
+    as.character()
+  
+  x.sp$group <- radii$group
+  x.sp <- as.data.table(x.sp)
+  x.sp[,group := snpR:::.paste.by.facet(x.sp, c("group", by))]
+  x.sp[,n :=.N, by = group]
+  data.table::set(x.sp, j = coords, value = x[,..coords])
+  tcoords <- sf::st_as_sf(x.sp[,..coords], coords = coords)
+  st_crs(tcoords) <- st_crs(crs)
+  
+  ugrp <- unique(x.sp$group)
+  for(i in 1:length(ugrp)){
+    icoords <- sf::as_Spatial(tcoords[which(x.sp$group == ugrp[i]),])
+    if(nrow(icoords@coords) > 1){
+          tmean <- geosphere::geomean(icoords)
+          set(x.sp, i = which(x.sp$group == ugrp[i]), j = coords, 
+              value = as.data.table(tmean[rep(1,sum(x.sp$group == ugrp[i])),]))
+    }
+  }
+  
+  
+  x.sp <- x.sp[-which(duplicated(x.sp$group)),]
+  
+  return(x.sp)
+}
+
+
+d <- 1e5
+
+```
+
+```{r, echo=FALSE}
+# get base map and sample locations
+all <- as.data.table(openxlsx::read.xlsx("Meadowlark_breeding_All.xlsx"))
+map <- ne_countries(scale = 'medium', returnclass = 'sf')
+
+
+# get ebird range maps
+set_ebirdst_access_key("75ocdkfa6gvs", overwrite = TRUE)
+# ebirdst_download_status(species = "western meadowlark", download_ranges = TRUE, download_abundance = FALSE, path = ".")
+# ebirdst_download_status(species = "eastern meadowlark", download_ranges = TRUE, download_abundance = FALSE, path = ".")
+# ebirdst_download_status(species = "chihuahuan meadowlark", download_ranges = TRUE, download_abundance = FALSE, path = ".")
+
+spp <- c("western meadowlark", "eastern meadowlark", "chihuahuan meadowlark")
+ranges <- lapply(spp, function(x){
+  range <- ebirdst::load_ranges(x, resolution = "9km", smoothed = TRUE, path = ".")
+  range <- range[range$season == "breeding",]
+  range
+})
+ranges <- rbind(ranges[[1]], ranges[[2]], ranges[[3]])
+range_weme <- ebirdst::load_ranges("western meadowlark", resolution = "9km", smoothed = TRUE, path = ".")
+
+shape_areas <- ranges %>%
+  group_by(common_name) %>%
+  summarise(do_union = F) %>%
+  st_cast("POLYGON") %>%
+  st_cast("MULTIPOLYGON") %>%
+  mutate(area = st_area(geom)) %>% 
+  mutate(common_name = as.factor(common_name)) 
+
+# plot
+sum_points <- group_points(all, dist = 10000, crs = st_crs(map), by = c("Common_me"), coords = c("Long", "Lat"))
+
+# plot
+# world <- ggplot(map) + geom_sf() +
+#   geom_sf(data = shape_areas[shape_areas$season != "migration",], aes(fill = season), color = NA, alpha = .5) +
+#   khroma::scale_fill_highcontrast() +
+#   geom_point(data = all, aes(x = Long, y = Lat, shape = Breeding, color = Sequenced)) +
+#   scale_color_manual(values = c("red",  "#229933", "black")) +
+#   theme_bw() +
+#   coord_sf(expand = FALSE, ylim = c(0, NA)) +
+#   theme(
+#     axis.text = element_text(size = 12)
+#   )
+
+# plot
+NAM <- ggplot(map) + geom_sf(color = alpha("black", .2)) +
+  geom_sf(data = shape_areas, aes(fill = common_name), color = NA, alpha = .3) +
+  khroma::scale_fill_highcontrast() +
+  khroma::scale_color_highcontrast() +
+  geom_point(data = sum_points, aes(x = Long, y = Lat, color = Common_me, size = n)) +
+  theme_bw() +
+  coord_sf(expand = FALSE, xlim = c(-140, -60), ylim = c(0, 60)) +
+  theme(
+    axis.text = element_text(size = 12)
+  ) +
+  scale_size_continuous(range = c(3, 8)) +
+  guides(fill = guide_legend(title = "Species"), color = "none")
+
+
+```
